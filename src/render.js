@@ -70,6 +70,26 @@
     }
   }
 
+  const taskMarkerPaths = {
+    sendTask: 'M -7 -5 H 7 V 5 H -7 Z',
+    receiveTask: 'M -7 -5 H 7 V 5 H -7 Z M -7 -5 L 0 1 L 7 -5',
+    manualTask: 'M -3 7 L -7 0 Q -7 -2 -5 -1 L -3 1 V -6 Q -2 -8 -1 -6 V -2 H 1 V -7 Q 2 -8 3 -7 V -2 H 5 Q 7 -2 7 0 L 5 7 Z',
+    serviceTask: 'M -2 -7 H 2 L 3 -5 L 5 -5 L 7 -2 L 5 0 L 7 2 L 5 5 H 3 L 2 7 H -2 L -3 5 H -5 L -7 2 L -5 0 L -7 -2 L -5 -5 H -3 Z',
+    businessRuleTask: 'M -7 -5 H 7 V 5 H -7 Z M -7 -2 H 7 M -7 1 H 7 M -2 -2 V 5',
+    scriptTask: 'M -5 -7 H 6 Q 4 -5 5 -2 L 6 4 Q 6 7 3 7 H -6 Q -4 5 -5 2 L -6 -4 Q -6 -6 -5 -7 Z M -3 -3 H 2 M -2 0 H 2 M -2 3 H 3',
+  };
+
+  const loopMarkerPaths = {
+    Standard: 'M -4 5 a 6 6 0 1 1 9 -1 M 5 -2 V 4 H -1',
+    MultiInstanceSequential: 'M -6 -4 H 6 M -6 0 H 6 M -6 4 H 6',
+    MultiInstanceParallel: 'M -4 -6 V 6 M 0 -6 V 6 M 4 -6 V 6',
+  };
+
+  function drawMarkerPath(parent, d, x, y, stroke, fill = 'none') {
+    add(parent, 'path', { d, transform: `translate(${x} ${y})`, stroke, fill,
+      'stroke-width': 1.3, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' });
+  }
+
   function drawShape(svg, shape, interactive, selected) {
     const { box, kind, name } = shape;
     const { x, y, width, height } = box;
@@ -123,7 +143,7 @@
       add(group, 'polygon', { points: `${x + width / 4},${y} ${x + width * .75},${y} ${x + width},${cy}
         ${x + width * .75},${y + height} ${x + width / 4},${y + height} ${x},${cy}`, fill: '#fff', stroke,
         'stroke-width': kind === 'callConversation' ? 3 : 1.7 });
-      if (kind === 'subConversation') label(group, '+', box, { 'font-size': 22 });
+      if (kind === 'subConversation') drawMarkerPath(group, 'M -5 0 H 5 M 0 -5 V 5', cx, cy, stroke);
       label(group, name, nodeLabelBounds(shape));
     } else if (kind.endsWith('Event')) {
       const dash = shape.element?.getAttribute('cancelActivity') === 'false' ||
@@ -151,8 +171,12 @@
         add(group, 'circle', { cx: x + 13, cy: y + 10, r: 2.5, fill: 'none', stroke });
         add(group, 'path', { d: `M ${x + 8} ${y + 19} a 5 5 0 0 1 10 0 Z`, fill: 'none', stroke });
       }
-      const taskMarkers = { sendTask: '✉', receiveTask: '✉', manualTask: '✋', serviceTask: '⚙', businessRuleTask: '▤', scriptTask: '≡' };
-      if (taskMarkers[kind]) label(group, taskMarkers[kind], { x: x + 4, y: y + 3, width: 18, height: 18 }, { 'font-size': 13 });
+      if (Object.hasOwn(taskMarkerPaths, kind)) {
+        const markerX = x + 13, markerY = y + 12;
+        drawMarkerPath(group, taskMarkerPaths[kind], markerX, markerY, stroke, kind === 'sendTask' ? stroke : 'none');
+        if (kind === 'sendTask') drawMarkerPath(group, 'M -6 -4 L 0 1 L 6 -4', markerX, markerY, '#fff');
+        if (kind === 'serviceTask') add(group, 'circle', { cx: markerX, cy: markerY, r: 2.5, fill: 'none', stroke });
+      }
       if (Object.hasOwn(catalog.choreographyTypes, kind)) {
         for (const band of shape.bands ?? []) {
           const initiating = band.item.getAttribute('participantBandKind')?.endsWith('_initiating');
@@ -166,15 +190,18 @@
         add(group, 'rect', { x: cx - 6, y: markerY - 6, width: 12, height: 12, fill: '#fff', stroke });
         add(group, 'path', { d: `M ${cx - 3.5} ${markerY} h 7 m -3.5 -3.5 v 7`, stroke, fill: 'none' });
       }
-      if (kind === 'adHocSubProcess') label(group, '~', { x: cx + 10, y: y + height - 26, width: 15, height: 20 });
+      if (kind === 'adHocSubProcess') {
+        drawMarkerPath(group, 'M -6 1 Q -3 -4 0 0 T 6 -1', cx + 17.5, y + height - 16, stroke);
+      }
       const loop = [...(shape.element?.children ?? [])].find(element => element.localName.endsWith('LoopCharacteristics'));
       const loopType = shape.element?.getAttribute('loopType') ??
         (loop?.localName === 'standardLoopCharacteristics' ? 'Standard'
           : loop?.getAttribute('isSequential') === 'true' ? 'MultiInstanceSequential' : loop ? 'MultiInstanceParallel' : '');
-      const markers = { Standard: '↻', MultiInstanceSequential: '≡', MultiInstanceParallel: 'Ⅲ' };
-      const markerBox = { x: cx - 29, y: y + height - (shape.bands?.length ? 45 : 24), width: 16, height: 18 };
-      if (markers[loopType]) label(group, markers[loopType], markerBox);
-      if (shape.element?.getAttribute('isForCompensation') === 'true') label(group, '◀◀', { ...markerBox, x: markerBox.x - 19 });
+      const markerY = y + height - (shape.bands?.length ? 36 : 15);
+      if (Object.hasOwn(loopMarkerPaths, loopType)) drawMarkerPath(group, loopMarkerPaths[loopType], cx - 21, markerY, stroke);
+      if (shape.element?.getAttribute('isForCompensation') === 'true') {
+        drawMarkerPath(group, 'M 0 0 L 7 -5 V 5 Z M -7 0 L 0 -5 V 5 Z', cx - 40, markerY, stroke);
+      }
       label(group, name, shape.label ?? box, { 'font-weight': '600' });
     }
   }
@@ -337,14 +364,7 @@
     const svg = flowIconSvg();
     const stroke = '#385775';
     add(svg, 'rect', { x: 4, y: 9, width: 40, height: 30, rx: 7, fill: '#fff', stroke, 'stroke-width': 1.7 });
-    const paths = {
-      Standard: 'M 20 29 a 7 7 0 1 1 9 -1 M 29 22 v 6 h -6',
-      MultiInstanceSequential: 'M 17 20 h 14 m -14 4 h 14 m -14 4 h 14',
-      MultiInstanceParallel: 'M 20 17 v 14 m 4 -14 v 14 m 4 -14 v 14',
-    };
-    if (paths[loop]) add(svg, 'path', {
-      d: paths[loop], fill: 'none', stroke, 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round',
-    });
+    if (Object.hasOwn(loopMarkerPaths, loop)) drawMarkerPath(svg, loopMarkerPaths[loop], 24, 24, stroke);
     return svg;
   }
 

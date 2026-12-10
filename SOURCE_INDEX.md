@@ -10,7 +10,8 @@
 - `src/catalog.js` — BPMN 要素名、イベントトリガー、要素種別の共通カタログ。
 - `src/diagram.js` — BPMN XML の解析・生成、図形と接続線の編集、配置計算。
 - `src/render.js` — SVG 図形、ラベル、パレット用アイコンの描画。
-- `src/viewer.js` — メイン画面の操作、選択、ドラッグ、各種ダイアログ。
+- `src/view-model.js` — 編集中の BPMN、選択、配置設定の状態と編集の確定。
+- `src/viewer.js` — メイン画面の DOM 操作、ドラッグ、各種ダイアログ。
 - `src/editor.css` — エディターとヘルプページのスタイル。
 
 ## サンプルと確認

@@ -100,3 +100,22 @@ test('each internal segment of a four-bend connector can move independently', ()
   assert.throws(() => startEdgeSegmentMove({ points }, 0));
   assert.throws(() => startEdgeSegmentMove({ points }, 4));
 });
+
+test('moving two nodes together shifts the entire connecting route and its label', () => {
+  const source = { id: 'source', box: { x: 0, y: 0, width: 80, height: 40 } };
+  const target = { id: 'target', box: { x: 140, y: 60, width: 80, height: 40 } };
+  const points = [{ x: 80, y: 20 }, { x: 110, y: 20 }, { x: 110, y: 80 }, { x: 140, y: 80 }];
+  const label = { x: 100, y: 25, width: 80, height: 16 };
+  const edge = { source: source.id, target: target.id, points, label };
+  const diagram = { shapes: new Map([[source.id, source], [target.id, target]]), edges: [edge] };
+
+  const move = startMove(diagram, source, [target]);
+  assert.equal(moveTask(diagram, move, 15, -10), true);
+  assert.deepEqual(source.box, { x: 15, y: -10, width: 80, height: 40 });
+  assert.deepEqual(target.box, { x: 155, y: 50, width: 80, height: 40 });
+  assert.deepEqual(edge.points, points.map(({ x, y }) => ({ x: x + 15, y: y - 10 })));
+  assert.deepEqual(edge.label, { ...label, x: 115, y: 15 });
+  assert.equal(moveTask(diagram, move, 0, 0), false);
+  assert.deepEqual(edge.points, points);
+  assert.deepEqual(edge.label, label);
+});

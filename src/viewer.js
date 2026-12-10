@@ -2,7 +2,7 @@
   'use strict';
 
   const { appendConnection, appendMessage, appendNode, appendLane, appendPool, canMoveNode, canRename, catalog, changeFlowType,
-    commitEdgeLayout, commitMove, createEmptyDiagram, deleteShape, diagramBounds, diagramRoot, flowTypeOptions, laneTargets,
+    commitEdgeLayout, commitMove, deleteShape, diagramBounds, diagramRoot, flowTypeOptions, laneTargets,
     movableEdgeSegments, moveEdgeEndpoint, moveEdgeLabel, moveEdgeSegment, moveNodeLabel, moveTask, nodeOptions, parseDiagram, poolForShape,
     renameEdgeLabel, renameShape, resizeContainer, startEdgeEndpointMove, startEdgeSegmentMove, startNodeMove } = globalThis.BpmnDiagram;
   const { edgeLabelBounds, edgeMessageTransform, renderDiagram, renderFlowIcon, renderLoopIcon } = globalThis.BpmnRender;
@@ -45,13 +45,8 @@
   const nameFields = document.getElementById('rename-fields');
   const dialogTitle = document.getElementById('rename-title');
   const confirmDialog = document.getElementById('confirm-flow-dialog');
-  let openedFile;
-  let diagramName;
-  let sourceXml;
-  let selectedId;
-  const selectedNodeIds = new Set();
+  const viewModel = new globalThis.BpmnViewerViewModel(initialKind);
   let selectedFlowKind;
-  const placementSettings = new Map();
   const flowNames = Object.assign({}, catalog.eventTypes, catalog.activityTypes, catalog.gatewayTypes, catalog.choreographyTypes,
     catalog.dataTypes, catalog.supportingTypes, catalog.connectionTypes);
   const supportedShapeKinds = new Set(['participant', 'lane', 'dataObject',
@@ -175,7 +170,7 @@
       element.setAttribute('role', 'button');
       element.setAttribute('tabindex', '0');
       element.setAttribute('aria-label', shape.name || shape.id);
-      element.setAttribute('aria-pressed', String(shape.id === selection || selectedNodeIds.has(shape.id)));
+      element.setAttribute('aria-pressed', String(shape.id === selection || viewModel.selectedNodeIds.has(shape.id)));
       if (shape.kind === 'group') {
         const border = element.querySelector('rect');
         const hit = border.cloneNode(false);
@@ -252,7 +247,7 @@
   }
 
   function currentDiagram() {
-    return sourceXml ? parseViewerDiagram(sourceXml) : createEmptyDiagram(initialKind);
+    return viewModel.currentDiagram();
   }
 
   function updateCatalog() {
@@ -261,7 +256,7 @@
     addPool.disabled = root === 'choreography';
     for (const { button, types } of flowButtons.values()) {
       const emptyCollaboration = root === 'collaboration' && !diagram.shapes.size;
-      button.disabled = !emptyCollaboration && !types.some(kind => nodeOptions(diagram, selectedId, kind));
+      button.disabled = !emptyCollaboration && !types.some(kind => nodeOptions(diagram, viewModel.selectedId, kind));
     }
     if (!selectedFlowKind || flowButtons.get(selectedFlowKind)?.button.disabled) {
       selectedFlowKind = [...flowButtons].find(([, { button }]) => !button.disabled)?.[0];
@@ -394,12 +389,12 @@
   function openAddDialog(familyId) {
     if (renameDialog.open) return;
     const diagram = currentDiagram();
-    const id = preparePlacement(diagram, selectedId);
+    const id = preparePlacement(diagram, viewModel.selectedId);
     const { button, types } = flowButtons.get(familyId);
     const addOptions = new Map(types.map(kind => [kind, nodeOptions(diagram, id, kind)]));
     const available = types.filter(kind => addOptions.get(kind));
     if (!available.length) return;
-    const saved = placementSettings.get(familyId);
+    const saved = viewModel.placementSettings.get(familyId);
     renameTarget = { ...saved, adding: true, familyId, addOptions, types: available,
       kind: available.includes(saved?.kind) ? saved.kind : available[0], opener: button };
     showFlowDialog();
@@ -421,14 +416,11 @@
       cancelResizeDrag();
       cancelEdgeDrag();
       zoom = 1;
-      selectedNodeIds.clear();
+      viewModel.selectedNodeIds.clear();
       showSvg(makeSvg(diagram, file.name));
       board.scrollTo(0, 0);
       updateLaneTarget();
-      openedFile = file;
-      diagramName = file.name;
-      sourceXml = xml;
-      selectedId = undefined;
+      viewModel.load(file, xml);
       updateCatalog();
       filename.textContent = file.name;
       save.disabled = false;
@@ -483,20 +475,17 @@
   });
   function selectShape(element, toggle = false) {
     const id = element?.dataset.bpmnId;
-    if (!toggle) selectedNodeIds.clear();
-    if (toggle && selectedNodeIds.has(id)) selectedNodeIds.delete(id);
-    else if (element?.hasAttribute('data-movable-node')) selectedNodeIds.add(id);
-    selectedId = toggle && !selectedNodeIds.has(id) ? [...selectedNodeIds].at(-1) : id;
+    viewModel.select(id, { toggle, movable: element?.hasAttribute('data-movable-node') });
     for (const shape of board.querySelectorAll('[data-selectable]')) {
       const shapeId = shape.dataset.bpmnId;
-      shape.setAttribute('aria-pressed', String(shapeId === selectedId || selectedNodeIds.has(shapeId)));
+      shape.setAttribute('aria-pressed', String(viewModel.isSelected(shapeId)));
     }
     if (board.firstElementChild) drawSelection(board.firstElementChild);
     updateLaneTarget();
     updateCatalog();
     status.removeAttribute('data-error');
-    status.textContent = selectedNodeIds.size > 1 ? `${selectedNodeIds.size}個の要素を選択しました。`
-      : selectedId && element ? `「${element.getAttribute('aria-label')}」を選択しました。` : '選択を解除しました。';
+    status.textContent = viewModel.selectedNodeIds.size > 1 ? `${viewModel.selectedNodeIds.size}個の要素を選択しました。`
+      : viewModel.selectedId && element ? `「${element.getAttribute('aria-label')}」を選択しました。` : '選択を解除しました。';
   }
 
   function selectableAt(target) {
@@ -517,7 +506,7 @@
     }
     if ((event.shiftKey || event.ctrlKey || event.metaKey) &&
         element?.hasAttribute('data-movable-node') && currentDiagram().shapes.get(element.dataset.bpmnId)?.kind !== 'boundaryEvent') {
-      if (currentDiagram().shapes.get(selectedId)?.kind === 'boundaryEvent') selectedNodeIds.clear();
+      if (currentDiagram().shapes.get(viewModel.selectedId)?.kind === 'boundaryEvent') viewModel.selectedNodeIds.clear();
       selectShape(element, true);
       return;
     }
@@ -564,8 +553,8 @@
     if (!flowButtons.has(familyId) || renameDialog.open) return;
     event.preventDefault();
     const dropTarget = selectableAt(event.target);
-    const targetId = dropTarget?.dataset.bpmnId ?? selectedId;
-    const settings = placementSettings.get(familyId);
+    const targetId = dropTarget?.dataset.bpmnId ?? viewModel.selectedId;
+    const settings = viewModel.placementSettings.get(familyId);
     const kind = settings?.kind ?? familyId;
     if (Object.hasOwn(catalog.connectionTypes, kind) || kind === 'message') {
       if (!nodeOptions(currentDiagram(), targetId, kind)) return;
@@ -644,7 +633,7 @@
     const points = edge.points.map(point => `${point.x},${point.y}`).join(' ');
     line.setAttribute('points', points);
     updateSegmentHandles(line, edge);
-    if (line.dataset.bpmnId === selectedId) {
+    if (line.dataset.bpmnId === viewModel.selectedId) {
       board.querySelector('polyline[data-selection-overlay]')?.setAttribute('points', points);
       for (const handle of board.querySelectorAll('[data-endpoint-handle]')) {
         const point = handle.dataset.endpointHandle === 'source' ? edge.points[0] : edge.points.at(-1);
@@ -708,7 +697,7 @@
     const edgeHandle = event.target.closest('[data-edge-segment], [data-endpoint-handle]');
     if (edgeHandle) {
       const end = edgeHandle.dataset.endpointHandle;
-      const id = end ? selectedId : edgeHandle.dataset.edgeSegment;
+      const id = end ? viewModel.selectedId : edgeHandle.dataset.edgeSegment;
       const diagram = currentDiagram();
       const edge = diagram.edges.find(item => item.id === id);
       const line = end ? board.querySelector('polyline[data-selectable][aria-pressed="true"]') : selectableAt(edgeHandle);
@@ -727,11 +716,11 @@
       return;
     }
     const handle = event.target.closest('[data-resize-axis]');
-    if (handle && selectedId) {
+    if (handle && viewModel.selectedId) {
       event.preventDefault();
       const svg = board.firstElementChild;
       resizeDrag = {
-        axis: handle.dataset.resizeAxis, pointerId: event.pointerId, id: selectedId,
+        axis: handle.dataset.resizeAxis, pointerId: event.pointerId, id: viewModel.selectedId,
         origin: pointerPoint(event), svg, view: svg.getAttribute('viewBox').split(/\s+/).map(Number),
       };
       board.setPointerCapture(event.pointerId);
@@ -768,7 +757,7 @@
       const diagram = currentDiagram();
       if (resizeContainer(diagram, drag.id, dx, dy)) {
         const preview = makeSvg(parseViewerDiagram(new XMLSerializer().serializeToString(diagram.document)),
-          diagramName, drag.id, drag.view);
+          viewModel.diagramName, drag.id, drag.view);
         preview.style.overflow = 'visible';
         showSvg(preview);
       } else if (board.firstElementChild !== drag.svg) showSvg(drag.svg);
@@ -780,11 +769,11 @@
       if (Math.hypot(event.clientX - drag.clientX, event.clientY - drag.clientY) < 4) return;
       drag.moved = true;
       const id = drag.group.dataset.bpmnId;
-      if (drag.labelOnly || !selectedNodeIds.has(id)) selectShape(drag.group);
+      if (drag.labelOnly || !viewModel.selectedNodeIds.has(id)) selectShape(drag.group);
       drag.selectedIds = [...selectedNodeIds];
       drag.group.focus({ preventScroll: true });
       if (!drag.labelOnly) {
-        drag.diagram = parseDiagram(sourceXml);
+        drag.diagram = parseDiagram(viewModel.sourceXml);
         drag.move = startNodeMove(drag.diagram, id, drag.selectedIds);
         drag.groups = [...board.querySelectorAll('g[data-bpmn-id]')]
           .filter(element => drag.move.ids.has(element.dataset.bpmnId));
@@ -921,7 +910,7 @@
       cancelNodeDrag();
       return;
     }
-    if (event.key === 'Escape' && selectedId) {
+    if (event.key === 'Escape' && viewModel.selectedId) {
       selectShape();
       return;
     }
@@ -940,14 +929,13 @@
     }
   });
   document.addEventListener('keydown', event => {
-    if (event.key !== 'Delete' || event.defaultPrevented || !selectedId || renameDialog.open ||
+    if (event.key !== 'Delete' || event.defaultPrevented || !viewModel.selectedId || renameDialog.open ||
         event.target.isContentEditable || event.target.closest?.('input, textarea, select')) return;
     event.preventDefault();
-    const id = selectedId;
+    const id = viewModel.selectedId;
     if (editDiagram(diagram => deleteShape(diagram, id), '要素を削除できませんでした。',
       name => `「${name}」を削除しました。`)) {
-      selectedNodeIds.delete(id);
-      selectedId = undefined;
+      viewModel.forgetSelection(id);
       updateCatalog();
       board.focus({ preventScroll: true });
     }
@@ -958,17 +946,12 @@
       cancelNodeDrag();
       cancelResizeDrag();
       cancelEdgeDrag();
-      const diagram = currentDiagram();
-      const title = diagramName ?? (initialKind === 'choreography' ? 'choreography.bpmn' : 'diagram.bpmn');
-      const name = change(diagram);
-      const xml = new XMLSerializer().serializeToString(diagram.document);
-      const next = parseViewerDiagram(xml);
-      showSvg(makeSvg(next, title, selectedId));
+      const edit = viewModel.prepareEdit(change);
+      const { name, title, diagram } = edit;
+      showSvg(makeSvg(diagram, title, viewModel.selectedId));
       updateLaneTarget();
-      sourceXml = xml;
+      viewModel.commitEdit(edit);
       updateCatalog();
-      diagramName = title;
-      openedFile = undefined;
       filename.textContent = title;
       save.disabled = false;
       exportSvg.disabled = false;
@@ -982,11 +965,11 @@
     }
   }
   addPool.addEventListener('click', () => {
-    editDiagram(diagram => appendPool(diagram, selectedId), 'プールを追加できませんでした。');
+    editDiagram(diagram => appendPool(diagram, viewModel.selectedId), 'プールを追加できませんでした。');
   });
   addLane.addEventListener('click', () => {
     if (selectedPoolId) {
-      editDiagram(diagram => appendLane(diagram, selectedId), 'レーンを追加できませんでした。');
+      editDiagram(diagram => appendLane(diagram, viewModel.selectedId), 'レーンを追加できませんでした。');
     }
   });
   nameInput.addEventListener('input', () => nameInput.setCustomValidity(''));
@@ -997,7 +980,7 @@
     if (!target) return;
     if (target.adding) {
       const { familyId, kind, trigger, loop } = target;
-      placementSettings.set(familyId, { kind, trigger, loop,
+      viewModel.placementSettings.set(familyId, { kind, trigger, loop,
         nonInterrupting: nonInterrupting.checked, compensation: compensation.checked });
       const { button } = flowButtons.get(familyId);
       button.replaceChildren(renderFlowIcon(kind, trigger));
@@ -1066,12 +1049,12 @@
   }
 
   function openDownloadDialog(extension, opener) {
-    if (!sourceXml || downloadDialog.open) return;
+    if (!viewModel.sourceXml || downloadDialog.open) return;
     cancelNodeDrag();
     cancelResizeDrag();
     cancelEdgeDrag();
     const bpmn = extension === 'bpmn';
-    const stem = diagramName.replace(/\.(bpmn|xml)$/i, '') || 'diagram';
+    const stem = viewModel.diagramName.replace(/\.(bpmn|xml)$/i, '') || 'diagram';
     downloadRequest = { extension, opener };
     downloadName.setCustomValidity('');
     downloadName.value = withExtension(stem, extension);
@@ -1100,7 +1083,7 @@
     }
     const { extension } = downloadRequest;
     const data = extension === 'bpmn'
-      ? openedFile ?? new Blob([sourceXml], { type: 'application/xml;charset=utf-8' })
+      ? viewModel.openedFile ?? new Blob([viewModel.sourceXml], { type: 'application/xml;charset=utf-8' })
       : createSvgDownload();
     if (!data) return;
     download(data, withExtension(name, extension));

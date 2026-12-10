@@ -45,7 +45,10 @@ node --test
 ```sh
 node --test tests/catalog.test.cjs
 node --test tests/connection-routing.test.cjs
+node --test tests/render-markers.test.cjs
 ```
+
+BPMN XML の読み込み、編集後の再読み込み、SVG 描画を確認するには、ブラウザーで `tests/diagram-integration.html` を開きます。ローカルサーバーを使う場合は `http://localhost:8000/tests/diagram-integration.html` を開くと、各ケースの結果が表示されます。
 
 ## ディレクトリ
 
