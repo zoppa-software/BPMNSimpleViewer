@@ -53,6 +53,23 @@
     }
   }
 
+  function drawGatewayMarker(group, kind, cx, cy, stroke, parallel = false) {
+    const line = { stroke, 'stroke-width': 2, fill: 'none', 'stroke-linecap': 'round' };
+    if (kind === 'exclusiveGateway') {
+      add(group, 'path', { d: `M ${cx - 5} ${cy - 5} L ${cx + 5} ${cy + 5} M ${cx + 5} ${cy - 5} L ${cx - 5} ${cy + 5}`, ...line });
+    } else if (kind === 'parallelGateway') {
+      add(group, 'path', { d: `M ${cx - 6} ${cy} H ${cx + 6} M ${cx} ${cy - 6} V ${cy + 6}`, ...line });
+    } else if (kind === 'inclusiveGateway') {
+      add(group, 'circle', { cx, cy, r: 6, ...line });
+    } else if (kind === 'complexGateway') {
+      add(group, 'path', { d: `M ${cx} ${cy - 7} V ${cy + 7} M ${cx - 7} ${cy} H ${cx + 7} M ${cx - 5} ${cy - 5} L ${cx + 5} ${cy + 5} M ${cx + 5} ${cy - 5} L ${cx - 5} ${cy + 5}`, ...line });
+    } else if (kind === 'eventBasedGateway') {
+      if (parallel) add(group, 'circle', { cx, cy, r: 7, ...line });
+      else add(group, 'polygon', { points: `${cx},${cy - 7} ${cx + 6.7},${cy - 2.2} ${cx + 4.1},${cy + 5.7} ${cx - 4.1},${cy + 5.7} ${cx - 6.7},${cy - 2.2}`, ...line });
+      if (parallel) add(group, 'path', { d: `M ${cx - 4} ${cy} H ${cx + 4} M ${cx} ${cy - 4} V ${cy + 4}`, ...line });
+    }
+  }
+
   function drawShape(svg, shape, interactive, selected) {
     const { box, kind, name } = shape;
     const { x, y, width, height } = box;
@@ -121,9 +138,7 @@
     } else if (kind.endsWith('Gateway')) {
       add(group, 'polygon', { points: `${cx},${y} ${x + width},${cy} ${cx},${y + height} ${x},${cy}`,
         fill: '#fff0c9', stroke: '#805f24', 'stroke-width': 1.6 });
-      const symbols = { exclusiveGateway: '×', parallelGateway: '+', inclusiveGateway: '○',
-        complexGateway: '✳', eventBasedGateway: shape.element?.getAttribute('eventGatewayType') === 'Parallel' ? '⊕' : '⬠' };
-      label(group, symbols[kind], box, { 'font-size': 22 });
+      drawGatewayMarker(group, kind, cx, cy, '#805f24', shape.element?.getAttribute('eventGatewayType') === 'Parallel');
       label(group, name, nodeLabelBounds(shape), { 'data-node-label': '' });
     } else {
       const call = ['callActivity', 'callChoreography'].includes(kind);
@@ -234,14 +249,48 @@
   function renderFlowIcon(kind, trigger) {
     const svg = flowIconSvg();
     if (Object.hasOwn(catalog.connectionTypes, kind)) {
-      const dotted = kind.toLowerCase().includes('association');
+      const sequence = ['sequenceFlow', 'conditionalFlow', 'defaultFlow'].includes(kind);
+      const message = kind === 'messageFlow';
+      const conversation = kind === 'conversationLink';
+      const input = kind === 'dataInputAssociation';
+      const output = kind === 'dataOutputAssociation';
+      const compensation = kind === 'compensationAssociation';
       const stroke = '#385775';
-      add(svg, 'path', { d: 'M 6 30 L 41 17', stroke, 'stroke-width': kind === 'conversationLink' ? 3 : 2,
-        'stroke-dasharray': dotted ? '2 3' : kind === 'messageFlow' ? '5 4' : 'none', fill: 'none' });
-      if (!['association', 'conversationLink'].includes(kind)) {
-        add(svg, 'path', { d: 'M 32 15 L 41 17 L 36 25', stroke, 'stroke-width': 2, fill: 'none' });
+      const outline = { stroke, 'stroke-width': 1.7, fill: 'none' };
+      const start = input || output || compensation || conversation ? 13 : 6;
+      const end = input || output || compensation || conversation ? 35 : 42;
+      add(svg, 'path', { d: `M ${start} 24 H ${end}`, ...outline,
+        'stroke-width': conversation ? 3.5 : 1.7,
+        'stroke-dasharray': sequence || conversation ? 'none' : message ? '6 4' : '2 3' });
+      if (sequence) {
+        add(svg, 'path', { d: 'M 33 19 L 42 24 L 33 29 Z', fill: stroke });
+      } else if (kind !== 'association' && !conversation) {
+        add(svg, 'path', { d: `M ${end - 7} 19 L ${end} 24 L ${end - 7} 29`, ...outline });
       }
-      if (kind === 'messageFlow') add(svg, 'circle', { cx: 6, cy: 30, r: 3, fill: '#fff', stroke });
+      if (kind === 'bidirectionalAssociation') {
+        add(svg, 'path', { d: 'M 13 19 L 6 24 L 13 29', ...outline });
+      }
+      if (message) add(svg, 'circle', { ...outline, cx: start, cy: 24, r: 3.5, fill: '#fff' });
+      if (kind === 'conditionalFlow') {
+        add(svg, 'path', { ...outline, d: 'M 6 24 L 12 20 L 18 24 L 12 28 Z', fill: '#fff' });
+      }
+      if (kind === 'defaultFlow') add(svg, 'path', { d: 'M 9 30 L 15 18', ...outline });
+      if (input || output) {
+        const documentX = input ? 2 : 35;
+        const taskX = input ? 35 : 2;
+        add(svg, 'path', { ...outline, d: 'M 0 17 H 7 L 11 21 V 31 H 0 Z M 7 17 V 21 H 11',
+          transform: `translate(${documentX} 0)`, fill: '#fff' });
+        add(svg, 'rect', { ...outline, x: taskX, y: 18, width: 11, height: 12, rx: 2, fill: '#fff' });
+      }
+      if (compensation) {
+        add(svg, 'circle', { ...outline, cx: 7, cy: 24, r: 6, fill: '#fff' });
+        add(svg, 'path', { d: 'M 2 24 L 7 21 V 27 Z M 7 24 L 12 21 V 27 Z', fill: stroke });
+        add(svg, 'rect', { ...outline, x: 35, y: 18, width: 11, height: 12, rx: 2, fill: '#fff' });
+      }
+      if (conversation) {
+        add(svg, 'rect', { ...outline, x: 2, y: 17, width: 11, height: 14, fill: '#fff' });
+        add(svg, 'path', { ...outline, d: 'M 35 24 L 38 18 H 44 L 47 24 L 44 30 H 38 Z', fill: '#fff' });
+      }
       return svg;
     }
     if (kind === 'message') {

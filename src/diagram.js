@@ -382,6 +382,13 @@
   }
 
   function moveTask(diagram, move, dx, dy) {
+    for (const member of move.memberMoves ?? [move]) {
+      [dx, dy] = constrainNodeOffset(diagram, member, dx, dy);
+    }
+    return offsetMove(move, dx, dy);
+  }
+
+  function constrainNodeOffset(diagram, move, dx, dy) {
     const { shape, box } = move;
     const lane = move.container ?? diagram.shapes.get(shape.lane);
     if (lane) {
@@ -408,7 +415,7 @@
       dx = nextX - cx;
       dy = nextY - cy;
     }
-    return offsetMove(move, dx, dy);
+    return [dx, dy];
   }
 
   function offsetMove(move, dx, dy) {
@@ -822,7 +829,18 @@
       /^(startEvent|intermediateCatchEvent|intermediateThrowEvent|endEvent)$/.test(shape.kind)));
   }
 
-  function startNodeMove(diagram, id) {
+  function startNodeMove(diagram, id, selectedIds = []) {
+    if (selectedIds.length > 1) {
+      const moves = selectedIds.map(selectedId => startNodeMove(diagram, selectedId));
+      const roots = moves.filter(candidate => !moves.some(other =>
+        other !== candidate && other.ids.has(candidate.shape.id)));
+      const shapes = new Set(roots.flatMap(move => move.positions.map(({ shape }) => shape)));
+      const primary = diagram.shapes.get(id);
+      shapes.delete(primary);
+      const move = startMove(diagram, primary, [...shapes]);
+      move.memberMoves = roots;
+      return move;
+    }
     const shape = diagram.shapes.get(id);
     if (!canMoveNode(shape)) throw new Error('移動する要素を選んでください。');
     const node = [...diagram.document.getElementsByTagNameNS(BPMN, shape.kind)].find(element => element.id === id);
@@ -1211,7 +1229,20 @@
     return item;
   }
 
-  function appendSupporting(diagram, selectedId, kind) {
+  function dropPosition(point, width, height, container) {
+    const x = Math.round(point.x - width / 2);
+    const y = Math.round(point.y - height / 2);
+    if (!container) return { x, y };
+    const box = container.box;
+    const strip = ['participant', 'lane'].includes(container.kind);
+    const horizontal = container.item.getAttribute('isHorizontal') !== 'false';
+    return {
+      x: clamp(x, box.x + (strip && horizontal ? 30 : 0), box.x + box.width - width),
+      y: clamp(y, box.y + (strip && !horizontal ? 30 : 0), box.y + box.height - height),
+    };
+  }
+
+  function appendSupporting(diagram, selectedId, kind, point) {
     const root = diagramRoot(diagram);
     const context = nodeContext(diagram, selectedId);
     const definitions = diagram.document.documentElement;
@@ -1225,9 +1256,10 @@
     const container = isConversation(kind) || kind === 'group' ? undefined : context?.container;
     const external = isData(kind) || isConversation(kind) || kind === 'group';
     const footprint = external ? Math.max(width, name.length * 14 + 12) : width;
-    const position = container ? nodePosition(diagram, container, footprint, height + (external ? 22 : 0))
+    const position = point ? dropPosition(point, width, height, container)
+      : container ? nodePosition(diagram, container, footprint, height + (external ? 22 : 0))
       : { x: diagram.shapes.size ? left + span + 25 : 90, y: diagram.shapes.size ? top + 30 : 90 };
-    if (external) position.x += (footprint - width) / 2;
+    if (external && !point) position.x += (footprint - width) / 2;
     const process = context?.process;
     let node;
     if (kind === 'dataInput' || kind === 'dataOutput') {
@@ -1309,10 +1341,10 @@
     owner.insertBefore(artifact, following ?? null);
   }
 
-  function appendNode(diagram, selectedId, kind, { trigger = 'none', nonInterrupting = false, loop = '', compensation = false } = {}) {
+  function appendNode(diagram, selectedId, kind, { trigger = 'none', nonInterrupting = false, loop = '', compensation = false, point } = {}) {
     const options = nodeOptions(diagram, selectedId, kind);
     if (!options) throw new Error('この要素を追加できるプール、レーン、またはアクティビティを選んでください。');
-    if (Object.hasOwn(supportingTypes, kind) && kind !== 'message') return appendSupporting(diagram, selectedId, kind);
+    if (Object.hasOwn(supportingTypes, kind) && kind !== 'message') return appendSupporting(diagram, selectedId, kind, point);
     if (options.triggers.length && !options.triggers.includes(trigger)) {
       throw new Error('この位置で使えるイベントの種類を選んでください。');
     }
@@ -1335,9 +1367,10 @@
       ? Math.max(width, Math.min(footprintWidth, container.box.width - 42)) : footprintWidth;
     const footprintHeight = externalLabel ? height + 24 : height;
     const [left, top, span] = diagramBounds(diagram);
-    let position = !host && container ? nodePosition(diagram, container, placementWidth, footprintHeight)
+    let position = point && !host ? dropPosition(point, width, height, container)
+      : !host && container ? nodePosition(diagram, container, placementWidth, footprintHeight)
       : { x: diagram.shapes.size ? left + span + 25 : 90, y: diagram.shapes.size ? top + 30 : 90 };
-    if (externalLabel && !host) position.x += (placementWidth - width) / 2;
+    if (externalLabel && !host && !point) position.x += (placementWidth - width) / 2;
     if (host) {
       const used = [...diagram.shapes.values()].filter(shape => shape.element?.getAttribute('attachedToRef') === host.id);
       const step = 40;

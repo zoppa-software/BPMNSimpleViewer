@@ -49,9 +49,14 @@
   let diagramName;
   let sourceXml;
   let selectedId;
+  const selectedNodeIds = new Set();
   let selectedFlowKind;
+  const placementSettings = new Map();
   const flowNames = Object.assign({}, catalog.eventTypes, catalog.activityTypes, catalog.gatewayTypes, catalog.choreographyTypes,
     catalog.dataTypes, catalog.supportingTypes, catalog.connectionTypes);
+  const supportedShapeKinds = new Set(['participant', 'lane', 'dataObject',
+    ...Object.keys(catalog.eventTypes), ...Object.keys(catalog.activityTypes), ...Object.keys(catalog.gatewayTypes),
+    ...Object.keys(catalog.choreographyTypes), ...Object.keys(catalog.dataTypes), ...Object.keys(catalog.supportingTypes)]);
   const paletteGroups = [
     ['イベント', [
       ['開始イベント', ['startEvent']],
@@ -100,8 +105,14 @@
     return parseDiagram(xml, { allowEmpty: true });
   }
 
-  function drawSelection(svg, selected) {
+  function drawSelection(svg) {
     for (const item of svg.querySelectorAll('[data-selection-overlay]')) item.remove();
+    for (const element of svg.querySelectorAll('[data-selectable][aria-pressed="true"]')) {
+      drawSelectionOutline(svg, element);
+    }
+  }
+
+  function drawSelectionOutline(svg, selected) {
     const bounds = selected?.localName === 'polyline' ? selected : selected?.querySelector('rect, ellipse, polygon, path');
     if (!bounds) return;
 
@@ -164,7 +175,7 @@
       element.setAttribute('role', 'button');
       element.setAttribute('tabindex', '0');
       element.setAttribute('aria-label', shape.name || shape.id);
-      element.setAttribute('aria-pressed', String(shape.id === selection));
+      element.setAttribute('aria-pressed', String(shape.id === selection || selectedNodeIds.has(shape.id)));
       if (shape.kind === 'group') {
         const border = element.querySelector('rect');
         const hit = border.cloneNode(false);
@@ -191,7 +202,7 @@
       }
       updateSegmentHandles(line, edge);
     }
-    drawSelection(svg, svg.querySelector('[data-selectable][aria-pressed="true"]'));
+    drawSelection(svg);
     return svg;
   }
 
@@ -249,7 +260,8 @@
     const root = diagramRoot(diagram)?.localName;
     addPool.disabled = root === 'choreography';
     for (const { button, types } of flowButtons.values()) {
-      button.disabled = !types.some(kind => nodeOptions(diagram, selectedId, kind));
+      const emptyCollaboration = root === 'collaboration' && !diagram.shapes.size;
+      button.disabled = !emptyCollaboration && !types.some(kind => nodeOptions(diagram, selectedId, kind));
     }
     if (!selectedFlowKind || flowButtons.get(selectedFlowKind)?.button.disabled) {
       selectedFlowKind = [...flowButtons].find(([, { button }]) => !button.disabled)?.[0];
@@ -289,10 +301,18 @@
     for (const [caption, types] of families) {
       const [id] = types;
       const { tile, button } = flowTile(id, caption);
+      button.draggable = true;
+      button.addEventListener('dblclick', () => openAddDialog(id));
       button.addEventListener('click', () => {
         selectedFlowKind = id;
         updatePaletteSelection();
-        openAddDialog(id);
+        status.textContent = `${caption}を選択しました。ボードへドラッグして追加できます。`;
+      });
+      button.addEventListener('dragstart', event => {
+        selectedFlowKind = id;
+        updatePaletteSelection();
+        event.dataTransfer.setData('application/x-bpmn-kind', id);
+        event.dataTransfer.effectAllowed = 'copy';
       });
       grid.append(tile);
       flowButtons.set(id, { button, types });
@@ -317,7 +337,7 @@
 
   function updateDialogOptions() {
     const target = renameTarget;
-    const options = target.adding ? nodeOptions(currentDiagram(), selectedId, target.kind) : target.options;
+    const options = target.adding ? target.addOptions.get(target.kind) : target.options;
     const triggers = options?.triggers ?? [];
     if (!triggers.includes(target.trigger) && target.adding) target.trigger = triggers[0] ?? 'none';
     triggerField.hidden = !triggers.length;
@@ -346,29 +366,42 @@
     nameFields.hidden = target.adding;
     nameInput.disabled = target.adding;
     nameInput.required = !target.edge;
-    dialogTitle.textContent = target.adding ? 'フローオブジェクトを追加'
+    dialogTitle.textContent = target.adding ? '追加する要素の設定'
       : target.edge ? '接続線のラベルを変更' : '名前・種類を変更';
-    confirmDialog.textContent = target.adding ? '追加する' : '変更する';
+    confirmDialog.textContent = target.adding ? '設定を保存' : '変更する';
     typeField.hidden = !target.types?.length;
     updateDialogIcons(flowTypes, target.types ?? [], target.kind, kind => ({ kind, caption: flowNames[kind] }),
       kind => {
         target.kind = kind;
         updateDialogOptions();
       });
-    target.loop = '';
-    compensation.checked = false;
-    nonInterrupting.checked = Boolean(target.options?.isNonInterrupting);
+    target.loop ??= '';
+    compensation.checked = Boolean(target.compensation);
+    nonInterrupting.checked = Boolean(target.nonInterrupting ?? target.options?.isNonInterrupting);
     updateDialogOptions();
     renameDialog.showModal();
     if (!target.adding) nameInput.select();
     else (flowTypes.querySelector('[aria-pressed="true"]') ?? confirmDialog).focus();
   }
 
-  function openAddDialog(kind) {
+  function preparePlacement(diagram, id) {
+    if (diagramRoot(diagram)?.localName !== 'collaboration' || diagram.shapes.size) return id;
+    appendPool(diagram);
+    Object.assign(diagram, parseViewerDiagram(new XMLSerializer().serializeToString(diagram.document)));
+    return diagram.shapes.keys().next().value;
+  }
+
+  function openAddDialog(familyId) {
+    if (renameDialog.open) return;
     const diagram = currentDiagram();
-    const types = flowButtons.get(kind)?.types.filter(type => nodeOptions(diagram, selectedId, type));
-    if (renameDialog.open || !types?.length) return;
-    renameTarget = { adding: true, kind: types[0], types, opener: document.activeElement };
+    const id = preparePlacement(diagram, selectedId);
+    const { button, types } = flowButtons.get(familyId);
+    const addOptions = new Map(types.map(kind => [kind, nodeOptions(diagram, id, kind)]));
+    const available = types.filter(kind => addOptions.get(kind));
+    if (!available.length) return;
+    const saved = placementSettings.get(familyId);
+    renameTarget = { ...saved, adding: true, familyId, addOptions, types: available,
+      kind: available.includes(saved?.kind) ? saved.kind : available[0], opener: button };
     showFlowDialog();
   }
 
@@ -388,6 +421,7 @@
       cancelResizeDrag();
       cancelEdgeDrag();
       zoom = 1;
+      selectedNodeIds.clear();
       showSvg(makeSvg(diagram, file.name));
       board.scrollTo(0, 0);
       updateLaneTarget();
@@ -399,7 +433,23 @@
       filename.textContent = file.name;
       save.disabled = false;
       exportSvg.disabled = false;
-      status.textContent = 'BPMN 図を表示しました。';
+      const unsupported = new Map();
+      for (const shape of diagram.shapes.values()) {
+        if (!supportedShapeKinds.has(shape.kind)) {
+          unsupported.set(shape.kind, (unsupported.get(shape.kind) ?? 0) + 1);
+        }
+      }
+      for (const edge of diagram.edges) {
+        if (!Object.hasOwn(catalog.connectionTypes, edge.kind)) {
+          unsupported.set(edge.kind, (unsupported.get(edge.kind) ?? 0) + 1);
+        }
+      }
+      if (unsupported.size) {
+        const details = [...unsupported].map(([kind, count]) => `${kind}（${count}件）`).join('、');
+        status.textContent = `「${file.name}」を読み込みました。未対応の図要素があります。 ${details}`;
+      } else {
+        status.textContent = 'BPMN 図を表示しました。';
+      }
     } catch (error) {
       if (request !== latestRequest) return;
       status.setAttribute('data-error', '');
@@ -431,16 +481,22 @@
     if (file) showDiagram(file);
     input.value = '';
   });
-  function selectShape(element) {
-    selectedId = element?.dataset.bpmnId;
+  function selectShape(element, toggle = false) {
+    const id = element?.dataset.bpmnId;
+    if (!toggle) selectedNodeIds.clear();
+    if (toggle && selectedNodeIds.has(id)) selectedNodeIds.delete(id);
+    else if (element?.hasAttribute('data-movable-node')) selectedNodeIds.add(id);
+    selectedId = toggle && !selectedNodeIds.has(id) ? [...selectedNodeIds].at(-1) : id;
     for (const shape of board.querySelectorAll('[data-selectable]')) {
-      shape.setAttribute('aria-pressed', String(shape === element));
+      const shapeId = shape.dataset.bpmnId;
+      shape.setAttribute('aria-pressed', String(shapeId === selectedId || selectedNodeIds.has(shapeId)));
     }
-    if (board.firstElementChild) drawSelection(board.firstElementChild, element);
+    if (board.firstElementChild) drawSelection(board.firstElementChild);
     updateLaneTarget();
     updateCatalog();
     status.removeAttribute('data-error');
-    status.textContent = element ? `「${element.getAttribute('aria-label')}」を選択しました。` : '選択を解除しました。';
+    status.textContent = selectedNodeIds.size > 1 ? `${selectedNodeIds.size}個の要素を選択しました。`
+      : selectedId && element ? `「${element.getAttribute('aria-label')}」を選択しました。` : '選択を解除しました。';
   }
 
   function selectableAt(target) {
@@ -457,6 +513,12 @@
     const element = selectableAt(event.target);
     if (connectionDraft && element) {
       pickConnectionEnd(element);
+      return;
+    }
+    if ((event.shiftKey || event.ctrlKey || event.metaKey) &&
+        element?.hasAttribute('data-movable-node') && currentDiagram().shapes.get(element.dataset.bpmnId)?.kind !== 'boundaryEvent') {
+      if (currentDiagram().shapes.get(selectedId)?.kind === 'boundaryEvent') selectedNodeIds.clear();
+      selectShape(element, true);
       return;
     }
     if (element || event.target === board || event.target === board.firstElementChild) selectShape(element);
@@ -489,6 +551,44 @@
     const matrix = board.firstElementChild.getScreenCTM();
     return new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse());
   }
+
+  board.addEventListener('dragover', event => {
+    if (event.dataTransfer.types.includes('application/x-bpmn-kind')) {
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'copy';
+    }
+  });
+
+  board.addEventListener('drop', event => {
+    const familyId = event.dataTransfer.getData('application/x-bpmn-kind');
+    if (!flowButtons.has(familyId) || renameDialog.open) return;
+    event.preventDefault();
+    const dropTarget = selectableAt(event.target);
+    const targetId = dropTarget?.dataset.bpmnId ?? selectedId;
+    const settings = placementSettings.get(familyId);
+    const kind = settings?.kind ?? familyId;
+    if (Object.hasOwn(catalog.connectionTypes, kind) || kind === 'message') {
+      if (!nodeOptions(currentDiagram(), targetId, kind)) return;
+      if (kind !== 'message' && (!dropTarget || dropTarget.localName === 'polyline')) {
+        connectionDraft = undefined;
+        status.removeAttribute('data-error');
+        status.textContent = '接続線のアイコンを始点にしたい図形へドロップしてください。';
+        return;
+      }
+      startConnection(kind);
+      if (kind !== 'message') pickConnectionEnd(dropTarget);
+      return;
+    }
+    const point = board.firstElementChild?.getScreenCTM() ? pointerPoint(event)
+      : { x: event.clientX - board.getBoundingClientRect().left, y: event.clientY - board.getBoundingClientRect().top };
+    if (editDiagram(diagram => {
+      const id = preparePlacement(diagram, targetId);
+      const options = nodeOptions(diagram, id, kind);
+      return appendNode(diagram, id, kind, {
+        ...settings, point, trigger: settings?.trigger ?? options?.triggers[0] ?? 'none',
+      });
+    }, '要素を配置できませんでした。')) connectionDraft = undefined;
+  });
 
   function cancelResizeDrag() {
     if (!resizeDrag) return;
@@ -582,8 +682,8 @@
     moveTask(drag.diagram, drag.move, dx, dy);
     dx = drag.move.shape.box.x - drag.move.box.x;
     dy = drag.move.shape.box.y - drag.move.box.y;
-    const outline = board.querySelector('[data-selection-overlay]');
-    for (const element of [...drag.groups, outline]) {
+    const outlines = board.querySelectorAll('[data-selection-overlay]');
+    for (const element of [...drag.groups, ...outlines]) {
       if (!element) continue;
       if (dx || dy) element.setAttribute('transform', `translate(${dx} ${dy})`);
       else element.removeAttribute('transform');
@@ -604,7 +704,7 @@
   }
 
   board.addEventListener('pointerdown', event => {
-    if (nodeDrag || resizeDrag || edgeDrag || connectionDraft || event.button !== 0) return;
+    if (nodeDrag || resizeDrag || edgeDrag || connectionDraft || event.shiftKey || event.ctrlKey || event.metaKey || event.button !== 0) return;
     const edgeHandle = event.target.closest('[data-edge-segment], [data-endpoint-handle]');
     if (edgeHandle) {
       const end = edgeHandle.dataset.endpointHandle;
@@ -679,11 +779,13 @@
     if (!drag.moved) {
       if (Math.hypot(event.clientX - drag.clientX, event.clientY - drag.clientY) < 4) return;
       drag.moved = true;
-      selectShape(drag.group);
+      const id = drag.group.dataset.bpmnId;
+      if (drag.labelOnly || !selectedNodeIds.has(id)) selectShape(drag.group);
+      drag.selectedIds = [...selectedNodeIds];
       drag.group.focus({ preventScroll: true });
       if (!drag.labelOnly) {
         drag.diagram = parseDiagram(sourceXml);
-        drag.move = startNodeMove(drag.diagram, drag.group.dataset.bpmnId);
+        drag.move = startNodeMove(drag.diagram, id, drag.selectedIds);
         drag.groups = [...board.querySelectorAll('g[data-bpmn-id]')]
           .filter(element => drag.move.ids.has(element.dataset.bpmnId));
         drag.lines = new Map([...board.querySelectorAll('polyline[data-bpmn-id]')]
@@ -751,11 +853,12 @@
         'ラベルを移動できませんでした。', name => `「${name}」のラベルを移動しました。`);
     } else {
       editDiagram(diagram => {
-        const move = startNodeMove(diagram, id);
+        const move = startNodeMove(diagram, id, drag.selectedIds);
         moveTask(diagram, move, dx, dy);
         commitMove(diagram, move);
         return move.shape.name || move.shape.id;
-      }, '要素を移動できませんでした。', name => `「${name}」を移動しました。`);
+      }, '要素を移動できませんでした。', name => drag.selectedIds.length > 1
+        ? `${drag.selectedIds.length}個の要素を移動しました。` : `「${name}」を移動しました。`);
     }
   });
 
@@ -843,6 +946,7 @@
     const id = selectedId;
     if (editDiagram(diagram => deleteShape(diagram, id), '要素を削除できませんでした。',
       name => `「${name}」を削除しました。`)) {
+      selectedNodeIds.delete(id);
       selectedId = undefined;
       updateCatalog();
       board.focus({ preventScroll: true });
@@ -892,16 +996,16 @@
     const target = renameTarget;
     if (!target) return;
     if (target.adding) {
-      if (Object.hasOwn(catalog.connectionTypes, target.kind) || target.kind === 'message') {
-        startConnection(target.kind);
-        renameDialog.close();
-        board.focus({ preventScroll: true });
-        return;
-      }
-      if (editDiagram(diagram => appendNode(diagram, selectedId, target.kind, {
-        trigger: target.trigger ?? 'none', nonInterrupting: nonInterrupting.checked,
-        loop: target.loop, compensation: compensation.checked,
-      }), '要素を追加できませんでした。')) renameDialog.close();
+      const { familyId, kind, trigger, loop } = target;
+      placementSettings.set(familyId, { kind, trigger, loop,
+        nonInterrupting: nonInterrupting.checked, compensation: compensation.checked });
+      const { button } = flowButtons.get(familyId);
+      button.replaceChildren(renderFlowIcon(kind, trigger));
+      button.setAttribute('aria-label', flowNames[kind]);
+      button.nextElementSibling.textContent = flowNames[kind];
+      renameDialog.close();
+      status.removeAttribute('data-error');
+      status.textContent = '設定を保存しました。アイコンをボードへドラッグしてください。';
       return;
     }
     const name = nameInput.value.trim();
@@ -941,6 +1045,11 @@
     for (const item of copy.querySelectorAll('[data-selection-overlay]')) item.remove();
     for (const handle of copy.querySelectorAll('[data-edge-segment]')) handle.remove();
     for (const hit of copy.querySelectorAll('[data-group-hit]')) hit.remove();
+    for (const label of copy.querySelectorAll('[data-flow-label-id]')) {
+      label.removeAttribute('paint-order');
+      label.removeAttribute('stroke-width');
+      label.setAttribute('stroke', 'none');
+    }
     copy.setAttribute('role', 'img');
     for (const element of copy.querySelectorAll('[data-renameable]')) {
       for (const attribute of ['data-renameable', 'data-selectable', 'data-movable-node', 'data-shape-name', 'data-pool-id', 'role',

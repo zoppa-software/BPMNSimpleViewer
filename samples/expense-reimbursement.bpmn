@@ -1,0 +1,135 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+                  xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+                  xmlns:dc="http://www.omg.org/spec/DD/20100524/DC"
+                  xmlns:di="http://www.omg.org/spec/DD/20100524/DI"
+                  id="Definitions_ExpenseReimbursement"
+                  targetNamespace="urn:example:bpmn:expense-reimbursement">
+  <bpmn:collaboration id="Collaboration_Expense">
+    <bpmn:participant id="Participant_Company" name="経費精算" processRef="Process_Expense" />
+  </bpmn:collaboration>
+  <bpmn:process id="Process_Expense" name="経費精算フロー" isExecutable="false">
+    <bpmn:laneSet id="LaneSet_Expense">
+      <bpmn:lane id="Lane_Applicant" name="申請者">
+        <bpmn:flowNodeRef>Start_Expense</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Task_Submit</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Task_Revise</bpmn:flowNodeRef>
+      </bpmn:lane>
+      <bpmn:lane id="Lane_Approver" name="承認者">
+        <bpmn:flowNodeRef>Task_Review</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>Gateway_ReviewResult</bpmn:flowNodeRef>
+      </bpmn:lane>
+      <bpmn:lane id="Lane_Accounting" name="経理">
+        <bpmn:flowNodeRef>Task_Pay</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>End_Expense</bpmn:flowNodeRef>
+      </bpmn:lane>
+    </bpmn:laneSet>
+    <bpmn:startEvent id="Start_Expense" name="経費発生">
+      <bpmn:outgoing>Flow_Start</bpmn:outgoing>
+    </bpmn:startEvent>
+    <bpmn:userTask id="Task_Submit" name="経費を申請">
+      <bpmn:documentation>支出内容を記入し、領収書を添付して申請する。</bpmn:documentation>
+      <bpmn:incoming>Flow_Resubmit</bpmn:incoming>
+      <bpmn:incoming>Flow_Start</bpmn:incoming>
+      <bpmn:outgoing>Flow_Submit</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:userTask id="Task_Review" name="申請内容を確認">
+      <bpmn:documentation>申請内容と領収書を確認し、承認または差し戻しを判断する。</bpmn:documentation>
+      <bpmn:incoming>Flow_Submit</bpmn:incoming>
+      <bpmn:outgoing>Flow_Review</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:exclusiveGateway id="Gateway_ReviewResult" name="審査結果" gatewayDirection="Diverging">
+      <bpmn:incoming>Flow_Review</bpmn:incoming>
+      <bpmn:outgoing>Flow_Approved</bpmn:outgoing>
+      <bpmn:outgoing>Flow_Returned</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:userTask id="Task_Revise" name="申請内容を修正">
+      <bpmn:documentation>差し戻し理由を確認し、申請内容や添付書類を修正する。</bpmn:documentation>
+      <bpmn:incoming>Flow_Returned</bpmn:incoming>
+      <bpmn:outgoing>Flow_Resubmit</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:userTask id="Task_Pay" name="振込と支払記録">
+      <bpmn:documentation>承認済みの金額を振り込み、支払いを記録する。</bpmn:documentation>
+      <bpmn:incoming>Flow_Approved</bpmn:incoming>
+      <bpmn:outgoing>Flow_Paid</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:endEvent id="End_Expense" name="精算完了">
+      <bpmn:incoming>Flow_Paid</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="Flow_Start" sourceRef="Start_Expense" targetRef="Task_Submit" />
+    <bpmn:sequenceFlow id="Flow_Submit" sourceRef="Task_Submit" targetRef="Task_Review" />
+    <bpmn:sequenceFlow id="Flow_Review" sourceRef="Task_Review" targetRef="Gateway_ReviewResult" />
+    <bpmn:sequenceFlow id="Flow_Approved" name="承認" sourceRef="Gateway_ReviewResult" targetRef="Task_Pay">
+      <bpmn:conditionExpression>審査結果が承認</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_Returned" name="差し戻し" sourceRef="Gateway_ReviewResult" targetRef="Task_Revise">
+      <bpmn:conditionExpression>審査結果が差し戻し</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_Resubmit" name="再申請" sourceRef="Task_Revise" targetRef="Task_Submit" />
+    <bpmn:sequenceFlow id="Flow_Paid" sourceRef="Task_Pay" targetRef="End_Expense" />
+  </bpmn:process>
+  <bpmndi:BPMNDiagram id="Diagram_Expense">
+    <bpmndi:BPMNPlane id="Plane_Expense" bpmnElement="Collaboration_Expense">
+      <bpmndi:BPMNShape id="Shape_Company" bpmnElement="Participant_Company" isHorizontal="true">
+        <dc:Bounds x="100" y="60" width="890" height="470" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Applicant" bpmnElement="Lane_Applicant" isHorizontal="true">
+        <dc:Bounds x="130" y="60" width="860" height="170" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Approver" bpmnElement="Lane_Approver" isHorizontal="true">
+        <dc:Bounds x="130" y="230" width="860" height="150" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Accounting" bpmnElement="Lane_Accounting" isHorizontal="true">
+        <dc:Bounds x="130" y="380" width="860" height="150" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Start" bpmnElement="Start_Expense">
+        <dc:Bounds x="174" y="132" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="162" y="175" width="60" height="16" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Submit" bpmnElement="Task_Submit">
+        <dc:Bounds x="245" y="115" width="110" height="70" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Review" bpmnElement="Task_Review">
+        <dc:Bounds x="365" y="265" width="115" height="70" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_ReviewResult" bpmnElement="Gateway_ReviewResult" isMarkerVisible="true">
+        <dc:Bounds x="540" y="275" width="50" height="50" />
+        <bpmndi:BPMNLabel><dc:Bounds x="605" y="292" width="60" height="16" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Revise" bpmnElement="Task_Revise">
+        <dc:Bounds x="650" y="115" width="120" height="70" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_Pay" bpmnElement="Task_Pay">
+        <dc:Bounds x="710" y="415" width="120" height="70" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Shape_End" bpmnElement="End_Expense">
+        <dc:Bounds x="900" y="432" width="36" height="36" />
+        <bpmndi:BPMNLabel><dc:Bounds x="888" y="475" width="60" height="16" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Edge_Start" bpmnElement="Flow_Start">
+        <di:waypoint x="210" y="150" /><di:waypoint x="245" y="150" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Submit" bpmnElement="Flow_Submit">
+        <di:waypoint x="300" y="185" /><di:waypoint x="300" y="300" /><di:waypoint x="365" y="300" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Review" bpmnElement="Flow_Review">
+        <di:waypoint x="480" y="300" /><di:waypoint x="540" y="300" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Approved" bpmnElement="Flow_Approved">
+        <di:waypoint x="565" y="325" /><di:waypoint x="565" y="450" /><di:waypoint x="710" y="450" />
+        <bpmndi:BPMNLabel><dc:Bounds x="615" y="428" width="40" height="16" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Returned" bpmnElement="Flow_Returned">
+        <di:waypoint x="565" y="275" /><di:waypoint x="565" y="150" /><di:waypoint x="650" y="150" />
+        <bpmndi:BPMNLabel><dc:Bounds x="578" y="157" width="62" height="16" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Resubmit" bpmnElement="Flow_Resubmit">
+        <di:waypoint x="710" y="115" /><di:waypoint x="710" y="92" /><di:waypoint x="300" y="92" /><di:waypoint x="300" y="115" />
+        <bpmndi:BPMNLabel><dc:Bounds x="477" y="71" width="55" height="16" /></bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Edge_Paid" bpmnElement="Flow_Paid">
+        <di:waypoint x="830" y="450" /><di:waypoint x="900" y="450" />
+      </bpmndi:BPMNEdge>
+    </bpmndi:BPMNPlane>
+  </bpmndi:BPMNDiagram>
+</bpmn:definitions>
