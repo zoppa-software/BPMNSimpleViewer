@@ -201,6 +201,10 @@ body:not(:has(.flow-tile:hover)) .flow-icon:focus-visible + .flow-tooltip { disp
 .help-content { line-height: 1.7; }
 .help-content section { scroll-margin-top: 1rem; padding-block: 1rem; border-bottom: 1px solid #cfd9e3; }
 .help-content section:first-child { padding-top: 0; }
+.help-figure { margin: .75rem 0 1rem; }
+.help-figure img { display: block; width: 100%; height: auto; border: 1px solid #cfd9e3; border-radius: 12px; }
+.help-figure figcaption { margin-top: .35rem; color: #526779; font-size: .9rem; }
+.help-figure-small { max-width: 760px; }
 .help-content h2 { font-size: 1.2rem; margin: 0 0 .55rem; }
 .help-content :is(p, ol, ul, dl) { margin: .5rem 0; }
 .help-content :is(ul, ol) { padding-inline-start: 1.5rem; }
