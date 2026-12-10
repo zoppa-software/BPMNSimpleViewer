@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BPMN ビューア</title>
+  <link rel="stylesheet" href="./src/editor.css">
+  <script defer src="./src/catalog.js"></script>
+  <script defer src="./src/diagram.js"></script>
+  <script defer src="./src/render.js"></script>
+  <script defer src="./src/viewer.js"></script>
+</head>
+<body class="viewer-page">
+  <header class="toolbar">
+    <div class="identity">
+      <div class="title-line">
+        <h1>BPMN ビューア</h1>
+        <small>© zoppa-software</small>
+      </div>
+      <span id="filename"></span>
+    </div>
+    <div class="actions">
+      <button id="open" class="primary" type="button">BPMN ファイルを開く</button>
+      <input id="file" type="file" accept=".bpmn,.xml,application/xml,text/xml" hidden>
+      <button id="save" type="button" disabled>BPMNファイルを保存する</button>
+      <button id="export" type="button" disabled>SVGファイルでエクスポート</button>
+      <a class="toolbar-link" href="./help.html" target="_blank" rel="noopener" aria-label="操作ヘルプ（別タブ）">操作ヘルプ</a>
+    </div>
+  </header>
+  <main class="viewer">
+    <div id="board" aria-label="BPMN 図" tabindex="-1"></div>
+    <aside class="diagram-actions" aria-label="図の追加操作">
+      <section class="swimlane-tools" aria-labelledby="swimlane-title">
+        <h2 id="swimlane-title">スイムレーン</h2>
+        <div class="flow-grid">
+          <span class="flow-tile">
+            <button id="add-pool" class="flow-icon" type="button" aria-label="プールを追加"></button>
+            <span class="flow-tooltip" aria-hidden="true">プールを追加</span>
+          </span>
+          <span class="flow-tile">
+            <button id="add-lane" class="flow-icon" type="button" aria-label="レーンを追加" disabled></button>
+            <span class="flow-tooltip" aria-hidden="true">レーンを追加</span>
+          </span>
+        </div>
+      </section>
+      <div class="flow-picker">
+        <h2 id="flow-palette-title">フローオブジェクト</h2>
+        <div id="flow-palette" class="flow-palette" role="group" aria-labelledby="flow-palette-title"></div>
+      </div>
+      <a href="./index.html?diagram=choreography" target="_blank" rel="noopener">新規コレオグラフィ図</a>
+    </aside>
+  </main>
+  <dialog id="rename-dialog" class="editor-dialog" aria-labelledby="rename-title">
+    <form id="rename-form">
+      <h2 id="rename-title">名前を変更</h2>
+      <div id="rename-fields">
+        <label for="shape-name">名前</label>
+        <input id="shape-name" type="text" required autofocus>
+      </div>
+      <section id="flow-types-field" hidden>
+        <h3 id="flow-types-title">種類</h3>
+        <div id="flow-types" class="flow-grid" role="group" aria-labelledby="flow-types-title"></div>
+      </section>
+      <section id="flow-trigger-field" hidden>
+        <h3 id="flow-trigger-title">イベントの種類</h3>
+        <div id="flow-trigger" class="flow-grid" role="group" aria-labelledby="flow-trigger-title"></div>
+      </section>
+      <label id="non-interrupting-label" hidden><input id="non-interrupting" type="checkbox"> 非割り込み</label>
+      <section id="flow-loop-field" hidden>
+        <h3 id="flow-loop-title">繰り返し</h3>
+        <div id="flow-loop" class="flow-grid" role="group" aria-labelledby="flow-loop-title"></div>
+      </section>
+      <label id="compensation-label" hidden><input id="flow-compensation" type="checkbox"> 補償アクティビティ</label>
+      <div class="dialog-actions">
+        <button id="cancel-rename" type="button">キャンセル</button>
+        <button id="confirm-flow-dialog" class="primary" type="submit">変更する</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="download-dialog" class="editor-dialog" aria-labelledby="download-title">
+    <form id="download-form">
+      <h2 id="download-title">ファイルを保存</h2>
+      <label for="download-filename">ファイル名</label>
+      <input id="download-filename" type="text" required autofocus>
+      <div class="dialog-actions">
+        <button id="cancel-download" type="button">キャンセル</button>
+        <button id="confirm-download" class="primary" type="submit">保存する</button>
+      </div>
+    </form>
+  </dialog>
+  <footer class="viewer-status">
+    <p id="status" role="status">プールを追加するか、BPMNファイルを開いてください。</p>
+    <div class="viewer-zoom" role="group" aria-label="ズーム">
+      <button id="zoom-out" type="button" aria-label="縮小" title="縮小" disabled>−</button>
+      <output id="zoom-level" aria-label="表示倍率">100%</output>
+      <button id="zoom-in" type="button" aria-label="拡大" title="拡大" disabled>＋</button>
+      <button id="zoom-fit" type="button" disabled>全体表示</button>
+    </div>
+  </footer>
+</body>
+</html>

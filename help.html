@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>操作ヘルプ | BPMN ビューア</title>
+  <link rel="stylesheet" href="./src/editor.css">
+</head>
+<body class="help-page">
+  <header class="toolbar">
+    <div class="title-line">
+      <h1>BPMN ビューア 操作ヘルプ</h1>
+      <small>© zoppa-software</small>
+    </div>
+    <a class="toolbar-link" href="./index.html">新しくエディターを開く</a>
+  </header>
+  <main class="help-layout">
+    <nav aria-label="目次">
+      <a href="#start">図を開く・作る</a>
+      <a href="#add">要素を追加する</a>
+      <a href="#edit">選択・編集・削除</a>
+      <a href="#connect">接続線を作る・直す</a>
+      <a href="#view">表示倍率を変える</a>
+      <a href="#save">保存・書き出し</a>
+      <a href="#keys">キーボード操作</a>
+    </nav>
+    <div class="help-content">
+      <section id="start">
+        <h2>図を開く・作る</h2>
+        <ul>
+          <li>既存の図を編集するときは、上部の「BPMN ファイルを開く」を押し、配置情報の入った <code>.bpmn</code> または <code>.xml</code> ファイルを選びます。</li>
+          <li>空の状態から始めるときは、右側の「プールを追加」アイコンを押します。新規コレオグラフィ図は、右側の「新規コレオグラフィ図」から開けます。</li>
+        </ul>
+      </section>
+      <section id="add">
+        <h2>要素を追加する</h2>
+        <ol>
+          <li>図上で追加先のプールまたはレーンを選びます。プールにレーンがあるときは、追加したいレーンを直接選びます。</li>
+          <li>右側のアイコンをクリックします。アイコンにマウスを重ねると、追加できる要素の名前が表示されます。</li>
+          <li>ダイアログで種類や繰り返しなどを指定し、「追加する」を押します。境界イベントの追加先は、取り付けたいタスクなどのアクティビティです。</li>
+        </ol>
+        <p>「レーンを追加」アイコンでは、プールを選んでいると直下にレーンが、レーンを選んでいるとその中に子レーンが追加されます。最初の子レーンには親レーンの工程やイベントが引き継がれます。</p>
+      </section>
+      <section id="edit">
+        <h2>選択・編集・削除</h2>
+        <dl>
+          <dt>選択</dt>
+          <dd>図上の要素をクリックします。グループは破線の近くをクリックします。</dd>
+          <dt>移動</dt>
+          <dd>タスク、イベント、ゲートウェイなどの図形をドラッグします。接続されている線は追従します。イベント、ゲートウェイ、グループの文字をドラッグするとラベルだけが動きます。</dd>
+          <dt>名前や種類の変更</dt>
+          <dd>要素をダブルクリックします。種類を変更できる要素では、ダイアログに選択用のアイコンが表示されます。</dd>
+          <dt>枠のサイズ変更</dt>
+          <dd>プール・レーン・グループを選択し、右辺・下辺・右下のハンドルをドラッグします。</dd>
+          <dt>削除</dt>
+          <dd>削除する要素を選び、<kbd>Delete</kbd> を押します。プールを削除すると専用のプロセスも削除されます。レーンを削除した場合、工程やイベントは図に残ります。</dd>
+        </dl>
+      </section>
+      <section id="connect">
+        <h2>接続線を作る・直す</h2>
+        <ol>
+          <li>右側の「接続線」からアイコンをクリックし、種類を選んで「追加する」を押します。</li>
+          <li>図上で始点、終点の順にクリックします。次に選ぶものは、画面下部のステータス欄に表示されます。シーケンスフローは同じプロセス内、メッセージフローは異なるプール間をつなぎます。</li>
+        </ol>
+        <dl>
+          <dt>接続位置を変更</dt>
+          <dd>線を選択し、端の丸いハンドルをドラッグします。接続点は、つながっている要素の輪郭上を移動します。</dd>
+          <dt>経路を調整</dt>
+          <dd>折れ曲がりが２か所以上ある線では、両端を除く縦の線分を左右に、横の線分を上下にドラッグできます。</dd>
+          <dt>ラベルを編集・移動</dt>
+          <dd>線またはラベルをダブルクリックして名前を入力します。空欄で確定するとラベルが消えます。文字をドラッグすると、線の経路を保ったままラベルだけが移動します。</dd>
+        </dl>
+      </section>
+      <section id="view">
+        <h2>表示倍率を変える</h2>
+        <p>画面右下の「＋」「−」で拡大・縮小します。「全体表示」を押すと図がボードに収まります。拡大中はボード内をスクロールして別の場所を表示できます。</p>
+      </section>
+      <section id="save">
+        <h2>保存・書き出し</h2>
+        <dl>
+          <dt>BPMNファイルを保存する</dt>
+          <dd>編集を続けるための <code>.bpmn</code> ファイルをダウンロードします。</dd>
+          <dt>SVGファイルでエクスポート</dt>
+          <dd>資料への貼り付けや共有に使う <code>.svg</code> をダウンロードします。</dd>
+        </dl>
+        <p>どちらもダイアログでファイル名を指定できます。拡張子を省略すると自動で付きます。</p>
+      </section>
+      <section id="keys">
+        <h2>キーボード操作</h2>
+        <table>
+          <thead><tr><th scope="col">キー</th><th scope="col">操作</th></tr></thead>
+          <tbody>
+            <tr><td><kbd>Tab</kbd></td><td>ボタンや図上の要素にフォーカスを移す</td></tr>
+            <tr><td><kbd>Enter</kbd> / <kbd>Space</kbd></td><td>図上の要素を選択するか、フォーカス中のボタンを実行する</td></tr>
+            <tr><td><kbd>F2</kbd></td><td>フォーカス中の要素の名前や、接続線のラベルを編集する</td></tr>
+            <tr><td><kbd>Delete</kbd></td><td>選択中の要素を削除する</td></tr>
+            <tr><td><kbd>Esc</kbd></td><td>ドラッグや接続操作を取り消す。または選択を解除する</td></tr>
+          </tbody>
+        </table>
+      </section>
+    </div>
+  </main>
+</body>
+</html>
