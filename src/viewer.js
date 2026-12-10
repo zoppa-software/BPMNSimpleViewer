@@ -1,11 +1,12 @@
+// BPMN エディターの表示、入力イベント、ドラッグ操作、ダイアログを管理する。
 (() => {
   'use strict';
 
-  const { appendConnection, appendMessage, appendNode, appendLane, appendPool, canMoveNode, canRename, catalog, changeFlowType,
-    commitEdgeLayout, commitMove, deleteShape, diagramBounds, diagramRoot, flowTypeOptions, laneTargets,
-    movableEdgeSegments, moveEdgeEndpoint, moveEdgeLabel, moveEdgeSegment, moveNodeLabel, moveTask, nodeOptions, parseDiagram, poolForShape,
+  const { appendConnection, appendMessage, appendNode, appendLane, appendPool, catalog, changeFlowType,
+    commitEdgeLayout, commitMove, deleteShape, diagramRoot, flowTypeOptions,
+    moveEdgeEndpoint, moveEdgeLabel, moveEdgeSegment, moveNodeLabel, moveTask, nodeOptions, parseDiagram,
     renameEdgeLabel, renameShape, resizeContainer, startEdgeEndpointMove, startEdgeSegmentMove, startNodeMove } = globalThis.BpmnDiagram;
-  const { edgeLabelBounds, edgeMessageTransform, renderDiagram, renderFlowIcon, renderLoopIcon } = globalThis.BpmnRender;
+  const { renderFlowIcon, renderLoopIcon } = globalThis.BpmnRender;
 
   const board = document.getElementById('board');
   const input = document.getElementById('file');
@@ -52,6 +53,8 @@
   const supportedShapeKinds = new Set(['participant', 'lane', 'dataObject',
     ...Object.keys(catalog.eventTypes), ...Object.keys(catalog.activityTypes), ...Object.keys(catalog.gatewayTypes),
     ...Object.keys(catalog.choreographyTypes), ...Object.keys(catalog.dataTypes), ...Object.keys(catalog.supportingTypes)]);
+  const { drawSelection, makeSvg, paintEdge } = globalThis.createBpmnEditorSvg({ board, viewModel, flowNames });
+  const { withExtension, download, createSvgDownload } = globalThis.BpmnViewerExport;
   const paletteGroups = [
     ['イベント', [
       ['開始イベント', ['startEvent']],
@@ -96,111 +99,18 @@
   const maximumZoom = 4;
   const zoomStep = 0.25;
 
+  /**
+   * 空の図も扱えるように BPMN XML を読み込む。
+   * @private 非公開（内部処理専用）
+   */
   function parseViewerDiagram(xml) {
     return parseDiagram(xml, { allowEmpty: true });
   }
 
-  function drawSelection(svg) {
-    for (const item of svg.querySelectorAll('[data-selection-overlay]')) item.remove();
-    for (const element of svg.querySelectorAll('[data-selectable][aria-pressed="true"]')) {
-      drawSelectionOutline(svg, element);
-    }
-  }
-
-  function drawSelectionOutline(svg, selected) {
-    const bounds = selected?.localName === 'polyline' ? selected : selected?.querySelector('rect, ellipse, polygon, path');
-    if (!bounds) return;
-
-    const outline = document.createElementNS(svg.namespaceURI, bounds.localName);
-    const geometry = bounds.localName === 'path' ? ['d']
-      : ['polygon', 'polyline'].includes(bounds.localName) ? ['points']
-      : bounds.localName === 'ellipse' ? ['cx', 'cy', 'rx', 'ry'] : ['x', 'y', 'width', 'height'];
-    for (const attribute of geometry) {
-      outline.setAttribute(attribute, bounds.getAttribute(attribute));
-    }
-    outline.setAttribute('data-selection-overlay', '');
-    outline.setAttribute('fill', 'none');
-    outline.setAttribute('stroke', '#087b78');
-    outline.setAttribute('stroke-width', '3');
-    outline.setAttribute('vector-effect', 'non-scaling-stroke');
-    outline.setAttribute('pointer-events', 'none');
-    outline.setAttribute('aria-hidden', 'true');
-    svg.append(outline);
-    if (selected.localName === 'polyline') {
-      for (const end of ['source', 'target']) {
-        if (!selected.hasAttribute(`data-endpoint-${end}`)) continue;
-        const { points } = selected;
-        const point = points.getItem(end === 'source' ? 0 : points.numberOfItems - 1);
-        const handle = document.createElementNS(svg.namespaceURI, 'circle');
-        for (const [key, value] of Object.entries({
-          cx: point.x, cy: point.y, r: 6, 'data-selection-overlay': '', 'data-endpoint-handle': end,
-          'vector-effect': 'non-scaling-stroke', 'aria-hidden': 'true',
-        })) handle.setAttribute(key, value);
-        svg.append(handle);
-      }
-      return;
-    }
-    if (!['participant', 'lane', 'group'].includes(selected.dataset.renameable)) return;
-    const x = Number(bounds.getAttribute('x')), y = Number(bounds.getAttribute('y'));
-    const right = x + Number(bounds.getAttribute('width')), bottom = y + Number(bounds.getAttribute('height'));
-    for (const [axis, cx, cy] of [['x', right, (y + bottom) / 2], ['y', (x + right) / 2, bottom], ['xy', right, bottom]]) {
-      const handle = document.createElementNS(svg.namespaceURI, 'rect');
-      for (const [attribute, value] of Object.entries({
-        x: cx - 6, y: cy - 6, width: 12, height: 12, rx: 2, fill: '#fff', stroke: '#087b78',
-        'data-selection-overlay': '', 'data-resize-axis': axis, 'vector-effect': 'non-scaling-stroke', 'aria-hidden': 'true',
-      })) handle.setAttribute(attribute, value);
-      svg.append(handle);
-    }
-  }
-
-  function makeSvg(diagram, name, selection, view = diagram.shapes.size || diagram.edges.length
-    ? diagramBounds(diagram) : [0, 0, 640, 120]) {
-    const svg = renderDiagram(diagram, view);
-    svg.setAttribute('role', 'group');
-    svg.setAttribute('aria-label', name);
-    svg.querySelector('title').textContent = name;
-    const lanePoolIds = new Set(laneTargets(diagram).map(({ pool }) => pool.id));
-    for (const element of svg.querySelectorAll('g[data-bpmn-id]')) {
-      const shape = diagram.shapes.get(element.dataset.bpmnId);
-      if (!canRename(shape)) continue;
-      element.setAttribute('data-selectable', '');
-      element.dataset.renameable = shape.kind;
-      element.dataset.shapeName = shape.name;
-      if (canMoveNode(shape)) element.setAttribute('data-movable-node', '');
-      element.setAttribute('role', 'button');
-      element.setAttribute('tabindex', '0');
-      element.setAttribute('aria-label', shape.name || shape.id);
-      element.setAttribute('aria-pressed', String(shape.id === selection || viewModel.selectedNodeIds.has(shape.id)));
-      if (shape.kind === 'group') {
-        const border = element.querySelector('rect');
-        const hit = border.cloneNode(false);
-        hit.removeAttribute('stroke-dasharray');
-        hit.setAttribute('data-group-hit', '');
-        hit.setAttribute('aria-hidden', 'true');
-        hit.setAttribute('vector-effect', 'non-scaling-stroke');
-        border.after(hit);
-      }
-      if (!['participant', 'lane'].includes(shape.kind)) continue;
-      const pool = poolForShape(diagram, shape);
-      if (pool && lanePoolIds.has(pool.id)) element.dataset.poolId = pool.id;
-    }
-    for (const line of svg.querySelectorAll('polyline[data-bpmn-id]')) {
-      const edge = diagram.edges.find(item => item.id === line.dataset.bpmnId);
-      line.setAttribute('data-selectable', '');
-      line.setAttribute('role', 'button');
-      line.setAttribute('tabindex', '0');
-      line.setAttribute('aria-label', edge.name || flowNames[edge.kind] || '接続線');
-      line.setAttribute('aria-pressed', String(edge.id === selection));
-      line.dataset.shapeName = edge.name;
-      for (const end of ['source', 'target']) {
-        if (diagram.shapes.has(edge[end])) line.setAttribute(`data-endpoint-${end}`, '');
-      }
-      updateSegmentHandles(line, edge);
-    }
-    drawSelection(svg);
-    return svg;
-  }
-
+  /**
+   * 現在のズーム倍率をボード上の SVG に反映する。
+   * @private 非公開（内部処理専用）
+   */
   function applyZoom() {
     const svg = board.firstElementChild;
     const hasShapes = Boolean(svg?.querySelector('g[data-bpmn-id]'));
@@ -214,11 +124,19 @@
     svg.style.width = `${Math.max(1, width * fit * zoom)}px`;
   }
 
+  /**
+   * ボードに SVG を表示し、現在の倍率を適用する。
+   * @private 非公開（内部処理専用）
+   */
   function showSvg(svg) {
     board.replaceChildren(svg);
     applyZoom();
   }
 
+  /**
+   * ズーム倍率を変え、図の表示範囲を調整する。
+   * @private 非公開（内部処理専用）
+   */
   function setZoom(next, fit = false) {
     const svg = board.firstElementChild;
     if (!svg || nodeDrag || resizeDrag || edgeDrag) return;
@@ -241,15 +159,27 @@
   zoomFit.addEventListener('click', () => setZoom(1, true));
   new ResizeObserver(applyZoom).observe(board);
 
+  /**
+   * 選択状態に応じてレーンの追加先を更新する。
+   * @private 非公開（内部処理専用）
+   */
   function updateLaneTarget() {
     selectedPoolId = board.querySelector('[data-selectable][aria-pressed="true"]')?.dataset.poolId;
     addLane.disabled = !selectedPoolId;
   }
 
+  /**
+   * 現在の図のモデルを ViewModel から取得する。
+   * @private 非公開（内部処理専用）
+   */
   function currentDiagram() {
     return viewModel.currentDiagram();
   }
 
+  /**
+   * 現在の図と選択先に応じてパレットの利用可否を更新する。
+   * @private 非公開（内部処理専用）
+   */
   function updateCatalog() {
     const diagram = currentDiagram();
     const root = diagramRoot(diagram)?.localName;
@@ -264,10 +194,18 @@
     updatePaletteSelection();
   }
 
+  /**
+   * 選択中のパレット項目をボタンの状態に反映する。
+   * @private 非公開（内部処理専用）
+   */
   function updatePaletteSelection() {
     for (const [kind, { button }] of flowButtons) button.setAttribute('aria-pressed', String(kind === selectedFlowKind));
   }
 
+  /**
+   * アイコンボタンとツールチップを組み立てる。
+   * @private 非公開（内部処理専用）
+   */
   function flowTile(kind, caption, trigger, icon) {
     const tile = document.createElement('span');
     tile.className = 'flow-tile';
@@ -316,6 +254,10 @@
     flowPalette.append(section);
   }
 
+  /**
+   * ダイアログに選択アイコンを表示し、選択変更を反映する。
+   * @private 非公開（内部処理専用）
+   */
   function updateDialogIcons(grid, values, current, describe, choose) {
     const tiles = values.map(value => {
       const { kind, caption, trigger, icon } = describe(value);
@@ -330,6 +272,10 @@
     grid.replaceChildren(...tiles);
   }
 
+  /**
+   * 選択要素に応じてトリガーやループの入力欄を更新する。
+   * @private 非公開（内部処理専用）
+   */
   function updateDialogOptions() {
     const target = renameTarget;
     const options = target.adding ? target.addOptions.get(target.kind) : target.options;
@@ -351,11 +297,19 @@
     if (document.getElementById('compensation-label').hidden) compensation.checked = false;
   }
 
+  /**
+   * トリガーに応じて非割り込み設定の入力欄を切り替える。
+   * @private 非公開（内部処理専用）
+   */
   function updateInterruptOption(options) {
     interruptLabel.hidden = !options?.nonInterrupting?.includes(renameTarget.trigger);
     if (interruptLabel.hidden) nonInterrupting.checked = false;
   }
 
+  /**
+   * 追加設定または既存要素の編集ダイアログを表示する。
+   * @private 非公開（内部処理専用）
+   */
   function showFlowDialog() {
     const target = renameTarget;
     nameFields.hidden = target.adding;
@@ -379,6 +333,10 @@
     else (flowTypes.querySelector('[aria-pressed="true"]') ?? confirmDialog).focus();
   }
 
+  /**
+   * 空のコラボレーション図で配置に使うプールを作業用モデルに用意する。
+   * @private 非公開（内部処理専用）
+   */
   function preparePlacement(diagram, id) {
     if (diagramRoot(diagram)?.localName !== 'collaboration' || diagram.shapes.size) return id;
     appendPool(diagram);
@@ -386,6 +344,10 @@
     return diagram.shapes.keys().next().value;
   }
 
+  /**
+   * 追加可能な種類と保存済みの設定を読み込み、パレットの設定を開く。
+   * @private 非公開（内部処理専用）
+   */
   function openAddDialog(familyId) {
     if (renameDialog.open) return;
     const diagram = currentDiagram();
@@ -400,6 +362,10 @@
     showFlowDialog();
   }
 
+  /**
+   * ファイルを読み込んで図を表示し、未対応要素があれば通知する。
+   * @private 非公開（内部処理専用）
+   */
   async function showDiagram(file) {
     const request = ++latestRequest;
     addPool.disabled = true;
@@ -451,28 +417,16 @@
     }
   }
 
-  function withExtension(name, extension) {
-    const suffix = `.${extension}`;
-    return name.toLowerCase().endsWith(suffix) ? name : name + suffix;
-  }
-
-  function download(data, name) {
-    const url = URL.createObjectURL(data);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = name;
-    document.body.append(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }
-
   document.getElementById('open').addEventListener('click', () => input.click());
   input.addEventListener('change', () => {
     const file = input.files[0];
     if (file) showDiagram(file);
     input.value = '';
   });
+  /**
+   * 要素の選択を更新し、選択枠とパレットに反映する。
+   * @private 非公開（内部処理専用）
+   */
   function selectShape(element, toggle = false) {
     const id = element?.dataset.bpmnId;
     viewModel.select(id, { toggle, movable: element?.hasAttribute('data-movable-node') });
@@ -488,6 +442,10 @@
       : viewModel.selectedId && element ? `「${element.getAttribute('aria-label')}」を選択しました。` : '選択を解除しました。';
   }
 
+  /**
+   * 図上の DOM 要素から対応する図形または接続線を特定する。
+   * @private 非公開（内部処理専用）
+   */
   function selectableAt(target) {
     const hit = target.closest('[data-flow-label-id], [data-edge-segment]');
     if (hit) {
@@ -513,6 +471,10 @@
     if (element || event.target === board || event.target === board.firstElementChild) selectShape(element);
   });
 
+  /**
+   * 接続線またはメッセージの追加操作を開始する。
+   * @private 非公開（内部処理専用）
+   */
   function startConnection(kind) {
     connectionDraft = { kind };
     status.removeAttribute('data-error');
@@ -520,6 +482,10 @@
       : `${flowNames[kind]}の始点を選んでください。`;
   }
 
+  /**
+   * 選択した図形を接続の始点または終点として扱う。メッセージ追加の場合は対象の線に反映する。
+   * @private 非公開（内部処理専用）
+   */
   function pickConnectionEnd(element) {
     const { kind, sourceId } = connectionDraft;
     const id = element.dataset.bpmnId;
@@ -536,6 +502,10 @@
     }
   }
 
+  /**
+   * ポインターの画面座標を SVG 内の座標へ変換する。
+   * @private 非公開（内部処理専用）
+   */
   function pointerPoint(event) {
     const matrix = board.firstElementChild.getScreenCTM();
     return new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse());
@@ -579,6 +549,10 @@
     }, '要素を配置できませんでした。')) connectionDraft = undefined;
   });
 
+  /**
+   * リサイズを中止し、元の表示とポインターの状態に戻す。
+   * @private 非公開（内部処理専用）
+   */
   function cancelResizeDrag() {
     if (!resizeDrag) return;
     const drag = resizeDrag;
@@ -587,6 +561,10 @@
     if (board.hasPointerCapture(drag.pointerId)) board.releasePointerCapture(drag.pointerId);
   }
 
+  /**
+   * リサイズハンドルが操作する軸に沿って移動量を求める。
+   * @private 非公開（内部処理専用）
+   */
   function resizeOffset(event, drag) {
     const point = pointerPoint(event);
     return {
@@ -595,60 +573,19 @@
     };
   }
 
+  /**
+   * ラベルのドラッグ開始位置からの移動量を表示に反映する。
+   * @private 非公開（内部処理専用）
+   */
   function setLabelOffset(drag, dx, dy) {
     drag.part.setAttribute('x', drag.x + dx);
     drag.part.setAttribute('y', drag.y + dy);
   }
 
-  function updateSegmentHandles(line, edge) {
-    const existing = new Map();
-    for (let handle = line.nextElementSibling; handle?.dataset.edgeSegment === edge.id; handle = handle.nextElementSibling) {
-      existing.set(Number(handle.dataset.segmentIndex), handle);
-    }
-    let previous = line;
-    for (const { points, index, axis } of movableEdgeSegments(edge.points)) {
-      let handle = existing.get(index);
-      if (handle) {
-        existing.delete(index);
-      } else {
-        handle = document.createElementNS(line.namespaceURI, 'line');
-        handle.dataset.edgeSegment = edge.id;
-        handle.dataset.segmentIndex = index;
-        handle.setAttribute('aria-hidden', 'true');
-        handle.setAttribute('vector-effect', 'non-scaling-stroke');
-      }
-      if (previous.nextElementSibling !== handle) previous.after(handle);
-      const first = points[index], second = points[index + 1];
-      handle.dataset.segmentAxis = axis;
-      for (const [key, value] of Object.entries({ x1: first.x, y1: first.y, x2: second.x, y2: second.y })) {
-        handle.setAttribute(key, value);
-      }
-      previous = handle;
-    }
-    for (const handle of existing.values()) handle.remove();
-  }
-
-  function paintEdge(edge, line, text, message) {
-    if (!line) return;
-    const points = edge.points.map(point => `${point.x},${point.y}`).join(' ');
-    line.setAttribute('points', points);
-    updateSegmentHandles(line, edge);
-    if (line.dataset.bpmnId === viewModel.selectedId) {
-      board.querySelector('polyline[data-selection-overlay]')?.setAttribute('points', points);
-      for (const handle of board.querySelectorAll('[data-endpoint-handle]')) {
-        const point = handle.dataset.endpointHandle === 'source' ? edge.points[0] : edge.points.at(-1);
-        handle.setAttribute('cx', point.x);
-        handle.setAttribute('cy', point.y);
-      }
-    }
-    if (text) {
-      const box = edgeLabelBounds(edge);
-      text.setAttribute('x', box.x + box.width / 2);
-      text.setAttribute('y', box.y + box.height / 2);
-    }
-    message?.setAttribute('transform', edgeMessageTransform(edge));
-  }
-
+  /**
+   * 接続線のドラッグを中止し、元の経路を描画する。
+   * @private 非公開（内部処理専用）
+   */
   function cancelEdgeDrag() {
     if (!edgeDrag) return;
     const drag = edgeDrag;
@@ -659,6 +596,10 @@
     if (drag.handle.hasPointerCapture(drag.pointerId)) drag.handle.releasePointerCapture(drag.pointerId);
   }
 
+  /**
+   * 中間線分または端点のドラッグに使う位置を求める。
+   * @private 非公開（内部処理専用）
+   */
   function edgeDragPosition(drag, event) {
     const point = pointerPoint(event);
     if (!drag.end) return point[drag.move.axis] - drag.origin[drag.move.axis];
@@ -667,6 +608,10 @@
     return { x: anchor.x + point.x - drag.origin.x, y: anchor.y + point.y - drag.origin.y };
   }
 
+  /**
+   * ドラッグ中の図形、選択枠、接続線を移動結果に合わせて表示する。
+   * @private 非公開（内部処理専用）
+   */
   function previewNodeMove(drag, dx, dy) {
     moveTask(drag.diagram, drag.move, dx, dy);
     dx = drag.move.shape.box.x - drag.move.box.x;
@@ -683,6 +628,10 @@
     return [dx, dy];
   }
 
+  /**
+   * 図形またはラベルのドラッグを中止し、元の位置へ戻す。
+   * @private 非公開（内部処理専用）
+   */
   function cancelNodeDrag() {
     if (!nodeDrag) return;
     const drag = nodeDrag;
@@ -770,7 +719,7 @@
       drag.moved = true;
       const id = drag.group.dataset.bpmnId;
       if (drag.labelOnly || !viewModel.selectedNodeIds.has(id)) selectShape(drag.group);
-      drag.selectedIds = [...selectedNodeIds];
+      drag.selectedIds = [...viewModel.selectedNodeIds];
       drag.group.focus({ preventScroll: true });
       if (!drag.labelOnly) {
         drag.diagram = parseDiagram(viewModel.sourceXml);
@@ -859,6 +808,10 @@
     });
   }
 
+  /**
+   * 選択した図形または接続線の編集ダイアログを開く。
+   * @private 非公開（内部処理専用）
+   */
   function openRename(element) {
     selectShape(element);
     const id = element.dataset.bpmnId;
@@ -873,6 +826,10 @@
     showFlowDialog();
   }
 
+  /**
+   * 名前の表示寸法を測り、レーンの見出しサイズの調整に使う。
+   * @private 非公開（内部処理専用）
+   */
   function measureName(name) {
     const svg = board.firstElementChild;
     const text = document.createElementNS(svg.namespaceURI, 'text');
@@ -941,6 +898,10 @@
     }
   });
 
+  /**
+   * 編集後の図を作って表示し、正常に処理できた結果を ViewModel に反映する。
+   * @private 非公開（内部処理専用）
+   */
   function editDiagram(change, failureMessage, describe = name => `「${name}」を追加しました。`) {
     try {
       cancelNodeDrag();
@@ -1018,36 +979,10 @@
       .find(element => element.dataset.bpmnId === renameTarget?.id)?.focus();
     renameTarget = undefined;
   });
-  function createSvgDownload() {
-    const svg = board.firstElementChild;
-    if (!svg) return;
-    const copy = svg.cloneNode(true);
-    copy.style.removeProperty('width');
-    copy.style.removeProperty('overflow');
-    if (!copy.style.length) copy.removeAttribute('style');
-    for (const item of copy.querySelectorAll('[data-selection-overlay]')) item.remove();
-    for (const handle of copy.querySelectorAll('[data-edge-segment]')) handle.remove();
-    for (const hit of copy.querySelectorAll('[data-group-hit]')) hit.remove();
-    for (const label of copy.querySelectorAll('[data-flow-label-id]')) {
-      label.removeAttribute('paint-order');
-      label.removeAttribute('stroke-width');
-      label.setAttribute('stroke', 'none');
-    }
-    copy.setAttribute('role', 'img');
-    for (const element of copy.querySelectorAll('[data-renameable]')) {
-      for (const attribute of ['data-renameable', 'data-selectable', 'data-movable-node', 'data-shape-name', 'data-pool-id', 'role',
-        'tabindex', 'aria-label', 'aria-pressed']) {
-        element.removeAttribute(attribute);
-      }
-    }
-    for (const line of copy.querySelectorAll('polyline[data-selectable]')) {
-      for (const attribute of ['data-selectable', 'data-shape-name', 'data-endpoint-source', 'data-endpoint-target', 'role',
-        'tabindex', 'aria-label', 'aria-pressed']) line.removeAttribute(attribute);
-    }
-    const xml = new XMLSerializer().serializeToString(copy);
-    return new Blob([xml], { type: 'image/svg+xml;charset=utf-8' });
-  }
-
+  /**
+   * 出力形式と既定のファイル名を設定して保存ダイアログを開く。
+   * @private 非公開（内部処理専用）
+   */
   function openDownloadDialog(extension, opener) {
     if (!viewModel.sourceXml || downloadDialog.open) return;
     cancelNodeDrag();
@@ -1084,7 +1019,7 @@
     const { extension } = downloadRequest;
     const data = extension === 'bpmn'
       ? viewModel.openedFile ?? new Blob([viewModel.sourceXml], { type: 'application/xml;charset=utf-8' })
-      : createSvgDownload();
+      : createSvgDownload(board.firstElementChild);
     if (!data) return;
     download(data, withExtension(name, extension));
     downloadDialog.close();

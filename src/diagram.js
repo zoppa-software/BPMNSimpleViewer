@@ -1,443 +1,70 @@
+// BPMN XML と図の配置情報（BPMN DI）を扱うモデル。
+// 読み込んだ XML DOM を保持し、図形と接続線を編集用のデータとして取り出す。
+// 要素の追加・削除では XML を更新し、ドラッグ中の座標は操作の確定時に BPMN DI へ書き戻す。
+// catalog.js の要素種別とトリガー候補を使い、モデルの操作を BpmnDiagram として公開する。
 (() => {
   'use strict';
 
-  const BPMN = 'http://www.omg.org/spec/BPMN/20100524/MODEL';
-  const DIAGRAM = 'http://www.omg.org/spec/BPMN/20100524/DI';
-  const DC = 'http://www.omg.org/spec/DD/20100524/DC';
-  const DI = 'http://www.omg.org/spec/DD/20100524/DI';
-  const SVG = 'http://www.w3.org/2000/svg';
-  const EDITOR = 'urn:bpmn-editor:extensions';
+  const diagramXml = typeof module === 'object' && module.exports
+    ? require('./diagram-xml.js') : globalThis.BpmnDiagramXml;
+  const createGeometry = typeof module === 'object' && module.exports
+    ? require('./diagram-geometry.js') : globalThis.createBpmnDiagramGeometry;
+  const { BPMN, DIAGRAM, DC, DI, SVG, EDITOR, children, parseDiagram, writeNumbers, diagramElements } = diagramXml;
+
   const { activityTypes, gatewayTypes, eventTypes, choreographyTypes, dataTypes, supportingTypes, connectionTypes,
     triggerNames, interruptible, subprocessKinds, eventTriggers } = globalThis.BpmnCatalog;
-  const isConversation = kind => ['conversation', 'subConversation', 'callConversation'].includes(kind);
-  const isArtifact = kind => ['group', 'textAnnotation'].includes(kind);
-  const isData = kind => ['dataObject', 'dataObjectReference', 'dataInput', 'dataOutput', 'dataStoreReference'].includes(kind);
-  function children(element, namespace, name) {
-    return [...element.children].filter(child => child.namespaceURI === namespace && child.localName === name);
-  }
-
-  function numbers(element, ...keys) {
-    if (!element) throw new Error('図形や接続線の配置がありません。');
-    return Object.fromEntries(keys.map(key => {
-      const raw = element.getAttribute(key);
-      const value = Number(raw);
-      if (!raw?.trim() || !Number.isFinite(value)) throw new Error('配置に無効な座標があります。');
-      return [key, value];
-    }));
-  }
-
-  function readBounds(element) {
-    const box = children(element, DC, 'Bounds')[0];
-    const bounds = numbers(box, 'x', 'y', 'width', 'height');
-    if (bounds.width <= 0 || bounds.height <= 0) throw new Error('図形の幅または高さが無効です。');
-    return bounds;
-  }
-
-  function readLabel(element) {
-    const label = children(element, DIAGRAM, 'BPMNLabel')[0];
-    const box = label && children(label, DC, 'Bounds')[0];
-    return box ? numbers(box, 'x', 'y', 'width', 'height') : null;
-  }
-
-  function parseDiagram(xml, { allowEmpty = false } = {}) {
-    const document = new DOMParser().parseFromString(xml, 'application/xml');
-    if (document.doctype || document.documentElement.namespaceURI !== BPMN ||
-        document.documentElement.localName !== 'definitions') {
-      throw new Error('BPMN 2.0 の XML ファイルを選択してください。');
-    }
-    const diagrams = document.getElementsByTagNameNS(DIAGRAM, 'BPMNDiagram');
-    if (diagrams.length !== 1) throw new Error('配置情報を持つ図が１つの BPMN ファイルに対応しています。');
-    const plane = children(diagrams[0], DIAGRAM, 'BPMNPlane')[0];
-    if (!plane) throw new Error('BPMN の配置情報がありません。');
-
-    const elements = new Map([...document.getElementsByTagNameNS(BPMN, '*')]
-      .filter(element => element.hasAttribute('id')).map(element => [element.id, element]));
-    const lanes = new Map();
-    for (const lane of document.getElementsByTagNameNS(BPMN, 'lane')) {
-      for (const ref of children(lane, BPMN, 'flowNodeRef')) lanes.set(ref.textContent.trim(), lane.id);
-    }
-
-    const shapes = new Map();
-    const bands = children(plane, DIAGRAM, 'BPMNShape').filter(item => item.hasAttribute('choreographyActivityShape'));
-    for (const item of children(plane, DIAGRAM, 'BPMNShape')) {
-      if (item.hasAttribute('choreographyActivityShape')) continue;
-      const id = item.getAttribute('bpmnElement');
-      const element = elements.get(id);
-      if (!element || shapes.has(id)) throw new Error('図形の参照が無効です。');
-      const dataObject = element.localName === 'dataObjectReference'
-        ? elements.get(element.getAttribute('dataObjectRef')?.split(':').at(-1))
-        : element.localName === 'dataObject' ? element : undefined;
-      const definitions = [...element.children].filter(child => child.namespaceURI === BPMN && child.localName.endsWith('EventDefinition'));
-      const count = definitions.length + children(element, BPMN, 'eventDefinitionRef').length;
-      const trigger = count > 1 ? (element.getAttribute('parallelMultiple') === 'true' ? 'parallelMultiple' : 'multiple')
-        : definitions[0]?.localName.replace(/EventDefinition$/, '');
-      const category = elements.get(element.getAttribute('categoryValueRef'));
-      const name = element.localName === 'textAnnotation' ? children(element, BPMN, 'text')[0]?.textContent
-        : element.localName === 'group' ? category?.getAttribute('value') : element.getAttribute('name') ?? dataObject?.getAttribute('name');
-      shapes.set(id, { id, item, element, kind: element.localName, name: name ?? '', trigger,
-        isCollection: ['true', '1'].includes(dataObject?.getAttribute('isCollection')),
-        bands: bands.filter(band => band.getAttribute('choreographyActivityShape') === item.id)
-          .map(band => ({ item: band, box: readBounds(band), name: elements.get(band.getAttribute('bpmnElement'))?.getAttribute('name') ?? '' })),
-        lane: lanes.get(id), box: readBounds(item), label: readLabel(item) });
-    }
-    if (!shapes.size && !allowEmpty) throw new Error('表示できる図形がありません。');
-
-    const edges = [];
-    for (const item of children(plane, DIAGRAM, 'BPMNEdge')) {
-      const element = elements.get(item.getAttribute('bpmnElement'));
-      const points = children(item, DI, 'waypoint').map(point => numbers(point, 'x', 'y'));
-      if (!element || points.length < 2) throw new Error('接続線の参照または配置が無効です。');
-      const endpoint = (key, diKey) => {
-        const diId = item.getAttribute(diKey);
-        return (diId && [...shapes.values()].find(shape => shape.item.id === diId)?.id) ||
-          (element.getAttribute(key) ?? children(element, BPMN, key)[0]?.textContent.trim());
-      };
-      const message = elements.get(element.getAttribute('messageRef'));
-      const extensions = children(element, BPMN, 'extensionElements')[0];
-      const edgeName = extensions && children(extensions, EDITOR, 'edgeLabel')[0]?.textContent;
-      edges.push({ id: element.id, item, element, kind: element.localName, points, label: readLabel(item),
-        name: edgeName ?? element.getAttribute('name') ?? '', message: message && item.hasAttribute('messageVisibleKind') ? message.getAttribute('name') : null,
-        source: endpoint('sourceRef', 'sourceElement'), target: endpoint('targetRef', 'targetElement'),
-        isDefault: elements.get(element.getAttribute('sourceRef'))?.getAttribute('default') === element.id,
-        isConditional: Boolean(children(element, BPMN, 'conditionExpression').length) });
-    }
-    return { document, plane, shapes, edges };
-  }
-
-  function isTask(shape) {
+  /**
+   * 会話・サブ会話・呼び出し会話に該当するか判定する。
+   * @private 非公開（内部処理専用）
+   */
+const isConversation = kind => ['conversation', 'subConversation', 'callConversation'].includes(kind);
+  /**
+   * グループまたはテキスト注釈に該当するか判定する。
+   * @private 非公開（内部処理専用）
+   */
+const isArtifact = kind => ['group', 'textAnnotation'].includes(kind);
+  /**
+   * データオブジェクト、入出力、データストアのいずれかか判定する。
+   * @private 非公開（内部処理専用）
+   */
+const isData = kind => ['dataObject', 'dataObjectReference', 'dataInput', 'dataOutput', 'dataStoreReference'].includes(kind);
+  /**
+   * 図形がタスクまたはいずれかのタスク種別か判定する。
+   * @public 公開（BpmnDiagram から利用）
+   */
+function isTask(shape) {
     return shape.kind === 'task' || (Object.hasOwn(activityTypes, shape.kind) && shape.kind.endsWith('Task'));
   }
 
-  function isDataObject(shape) {
+  /**
+   * 図形がデータオブジェクトまたはその参照・コレクションか判定する。
+   * @public 公開（BpmnDiagram から利用）
+   */
+function isDataObject(shape) {
     return shape?.kind === 'dataObject' || shape?.kind === 'dataObjectReference' || shape?.kind === 'dataObjectCollection';
   }
 
-  function containsCenter(container, shape) {
+  /**
+   * 対象図形の中心がコンテナーの範囲内にあるか判定する。
+   * @private 非公開（内部処理専用）
+   */
+function containsCenter(container, shape) {
     const { x, y, width, height } = container.box;
     const centerX = shape.box.x + shape.box.width / 2;
     const centerY = shape.box.y + shape.box.height / 2;
     return centerX >= x && centerX <= x + width && centerY >= y && centerY <= y + height;
   }
 
-  function startMove(diagram, shape, members = []) {
-    const positions = [shape, ...members].map(item => ({
-      shape: item, box: { ...item.box }, label: item.label && { ...item.label },
-      bands: item.bands?.map(band => ({ ...band, box: { ...band.box } })),
-    }));
-    const ids = new Set(positions.map(position => position.shape.id));
-    return {
-      ...positions[0], positions, ids,
-      edges: diagram.edges.filter(edge => ids.has(edge.source) || ids.has(edge.target))
-        .map(edge => ({ edge, points: edge.points.map(point => ({ ...point })),
-          label: edge.label && { ...edge.label } })),
-    };
-  }
+  const {
+    clamp, samePoint, startMove, moveTask, offsetMove, movableEdgeSegments,
+    startEdgeSegmentMove, moveEdgeSegment, startEdgeEndpointMove, moveEdgeEndpoint,
+  } = createGeometry({ isDataObject, isConversation, isTask, subprocessKinds });
 
-  const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
-  const samePoint = (a, b) => a.x === b.x && a.y === b.y;
-
-  function simplifyRoute(points) {
-    const result = [];
-    for (const point of points) {
-      while (result.length >= 2) {
-        const before = result[result.length - 2], previous = result.at(-1);
-        const sameLine = (before.x === previous.x && previous.x === point.x) ||
-          (before.y === previous.y && previous.y === point.y);
-        if (!sameLine) break;
-        result.pop();
-      }
-      if (!result.length || !samePoint(result.at(-1), point)) result.push(point);
-    }
-    return result.length >= 2 ? result : [points[0], points.at(-1)];
-  }
-
-  function route(points, sourceMoved, targetMoved, dx, dy) {
-    if (sourceMoved && targetMoved) return points.map(({ x, y }) => ({ x: x + dx, y: y + dy }));
-    const fromEnd = targetMoved;
-    const ordered = fromEnd ? [...points].reverse() : points;
-    const [start, next, ...rest] = ordered;
-    const endpoint = { x: start.x + dx, y: start.y + dy };
-    let updated = [endpoint, next, ...rest];
-    if (start.y === next.y && dy) {
-      if (rest[0]?.x === next.x) {
-        updated = [endpoint, { x: next.x, y: endpoint.y }, ...rest];
-      } else {
-        const bend = (endpoint.x + next.x) / 2;
-        updated = [endpoint, { x: bend, y: endpoint.y }, { x: bend, y: next.y }, next, ...rest];
-      }
-    } else if (start.x === next.x && dx) {
-      if (rest[0]?.y === next.y) {
-        updated = [endpoint, { x: endpoint.x, y: next.y }, ...rest];
-      } else {
-        const bend = (endpoint.y + next.y) / 2;
-        updated = [endpoint, { x: endpoint.x, y: bend }, { x: next.x, y: bend }, next, ...rest];
-      }
-    }
-    const result = simplifyRoute(updated);
-    return fromEnd ? result.reverse() : result;
-  }
-
-  function movableEdgeSegments(points) {
-    const compact = simplifyRoute(points);
-    const segments = [];
-    for (let index = 1; index < compact.length - 2; index++) {
-      const before = compact[index - 1], first = compact[index];
-      const second = compact[index + 1], after = compact[index + 2];
-      const vertical = first.x === second.x && before.y === first.y && second.y === after.y;
-      const horizontal = first.y === second.y && before.x === first.x && second.x === after.x;
-      if (!vertical && !horizontal) continue;
-
-      const axis = vertical ? 'x' : 'y';
-      const position = first[axis];
-      let min = -Infinity, max = Infinity;
-      for (const neighbor of [before, after]) {
-        const distance = position - neighbor[axis];
-        const gap = Math.min(8, Math.abs(distance));
-        if (distance > 0) min = Math.max(min, neighbor[axis] + gap);
-        else max = Math.min(max, neighbor[axis] - gap);
-      }
-      segments.push({ points: compact, index, axis, position, min, max });
-    }
-    return segments;
-  }
-
-  function startEdgeSegmentMove(edge, index = 1) {
-    const segment = movableEdgeSegments(edge.points).find(candidate => candidate.index === index);
-    if (!segment) throw new Error('移動できる接続線の中間の線分を選んでください。');
-    return { ...segment, edge, originalPoints: edge.points, label: edge.label };
-  }
-
-  function moveEdgeSegment(move, delta) {
-    const position = clamp(move.position + Math.round(delta), move.min, move.max);
-    const changed = position !== move.position;
-    move.edge.points = changed ? move.points.map((point, index) =>
-      index === move.index || index === move.index + 1 ? { ...point, [move.axis]: position } : point) : move.originalPoints;
-    move.edge.label = labelOnRoute(move.label, move.originalPoints, move.edge.points);
-    return changed;
-  }
-
-  function edgePort(shape, point) {
-    const { x, y, width, height } = shape.box;
-    const rx = width / 2, ry = height / 2;
-    const cx = x + rx, cy = y + ry;
-    if (shape.kind.endsWith('Event') || shape.kind.endsWith('Gateway')) {
-      const dx = (point.x - cx) / rx || 0, dy = (point.y - cy) / ry || 0;
-      const radius = shape.kind.endsWith('Event') ? Math.hypot(dx, dy) : Math.abs(dx) + Math.abs(dy);
-      if (!radius) return { point: { x, y: cy }, axis: 'x', direction: -1 };
-      const axis = Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y';
-      return { point: { x: cx + rx * dx / radius, y: cy + ry * dy / radius },
-        axis, direction: Math.sign(axis === 'x' ? dx : dy) };
-    }
-    if (shape.kind === 'textAnnotation') {
-      return { point: { x, y: clamp(point.y, y, y + height) }, axis: 'x', direction: -1 };
-    }
-    if (isDataObject(shape) || ['dataInput', 'dataOutput'].includes(shape.kind)) {
-      const fold = Math.min(width, height) / 3;
-      return polygonPort(point, [[x, y], [x + width - fold, y], [x + width, y + fold],
-        [x + width, y + height], [x, y + height]]);
-    }
-    if (isConversation(shape.kind)) {
-      return polygonPort(point, [[x + width / 4, y], [x + width * .75, y], [x + width, cy],
-        [x + width * .75, y + height], [x + width / 4, y + height], [x, cy]]);
-    }
-    const rounded = isTask(shape) || subprocessKinds.has(shape.kind) || shape.kind === 'callActivity';
-    const insetX = rounded ? Math.min(8, width / 3) : 0;
-    const insetY = rounded ? Math.min(8, height / 3) : 0;
-    const alongX = clamp(point.x, x + insetX, x + width - insetX);
-    const alongY = clamp(point.y, y + insetY, y + height - insetY);
-    const sides = [
-      { point: { x, y: alongY }, axis: 'x', direction: -1 },
-      { point: { x: x + width, y: alongY }, axis: 'x', direction: 1 },
-      { point: { x: alongX, y }, axis: 'y', direction: -1 },
-      { point: { x: alongX, y: y + height }, axis: 'y', direction: 1 },
-    ];
-    const distance = side => Math.hypot(point.x - side.point.x, point.y - side.point.y);
-    return sides.reduce((best, side) => distance(side) < distance(best) ? side : best);
-  }
-
-  function polygonPort(point, vertices) {
-    const sides = vertices.map(([x, y], index) => {
-      const [nextX, nextY] = vertices[(index + 1) % vertices.length];
-      const dx = nextX - x, dy = nextY - y;
-      const fraction = clamp(((point.x - x) * dx + (point.y - y) * dy) / (dx * dx + dy * dy), 0, 1);
-      const anchor = { x: x + dx * fraction, y: y + dy * fraction };
-      const axis = Math.abs(dy) >= Math.abs(dx) ? 'x' : 'y';
-      return { point: anchor, axis, direction: Math.sign(axis === 'x' ? dy : -dx),
-        distance: Math.hypot(point.x - anchor.x, point.y - anchor.y) };
-    });
-    return sides.reduce((best, side) => side.distance < best.distance ? side : best);
-  }
-
-  function clearSegment(a, b, box) {
-    if (a.x !== b.x && a.y !== b.y) return false;
-    if (!box || samePoint(a, b)) return true;
-    if (a.x === b.x) {
-      return a.x <= box.x || a.x >= box.x + box.width || Math.max(a.y, b.y) <= box.y ||
-        Math.min(a.y, b.y) >= box.y + box.height;
-    }
-    return a.y <= box.y || a.y >= box.y + box.height || Math.max(a.x, b.x) <= box.x ||
-      Math.min(a.x, b.x) >= box.x + box.width;
-  }
-
-  function leavesPort(point, port) {
-    const cross = port.axis === 'x' ? 'y' : 'x';
-    return point[cross] === port.point[cross] && (point[port.axis] - port.point[port.axis]) * port.direction > 0;
-  }
-
-  function outsidePort(port, box, otherBox) {
-    const { point, axis, direction } = port;
-    const extent = axis === 'x' ? 'width' : 'height';
-    const side = box ? box[axis] + (direction > 0 ? box[extent] : 0) : point[axis];
-    for (const padding of [14, 8, 4, 1, 0]) {
-      const next = { ...point, [axis]: side + direction * padding };
-      if (leavesPort(next, port) && clearSegment(point, next, otherBox)) return next;
-    }
-    return point;
-  }
-
-  function routeBetweenPorts(first, last, firstBox, lastBox) {
-    const a = outsidePort(first, firstBox, lastBox), b = outsidePort(last, lastBox, firstBox);
-    const boxes = [firstBox, lastBox].filter(Boolean);
-    const xs = [a.x, b.x, (a.x + b.x) / 2, ...boxes.flatMap(box => [box.x - 14, box.x + box.width + 14])];
-    const ys = [a.y, b.y, (a.y + b.y) / 2, ...boxes.flatMap(box => [box.y - 14, box.y + box.height + 14])];
-    const candidates = [
-      ...xs.map(x => [a, { x, y: a.y }, { x, y: b.y }, b]),
-      ...ys.map(y => [a, { x: a.x, y }, { x: b.x, y }, b]),
-    ].filter(points => points.slice(1).every((point, index) => boxes.every(box => clearSegment(points[index], point, box))))
-      .map(points => simplifyRoute([first.point, ...points, last.point]));
-    const score = points => points.length * 8 + points.slice(1).reduce((length, point, index) =>
-      length + Math.abs(point.x - points[index].x) + Math.abs(point.y - points[index].y), 0);
-    return candidates.reduce((best, points) => !best || score(points) < score(best) ? points : best, undefined)
-      ?? simplifyRoute([first.point, a, { x: b.x, y: a.y }, b, last.point]);
-  }
-
-  function startEdgeEndpointMove(diagram, edge, end) {
-    const fromEnd = end === 'target';
-    const shape = diagram.shapes.get(edge[end]);
-    if (!shape) throw new Error('位置を変更できる接続点が見つかりません。');
-    const other = diagram.shapes.get(edge[fromEnd ? 'source' : 'target']);
-    const originalPoints = edge.points;
-    const ordered = fromEnd ? [...originalPoints].reverse() : originalPoints;
-    return { edge, shape, other, fromEnd, originalPoints, ordered, label: edge.label };
-  }
-
-  function moveEdgeEndpoint(move, position) {
-    const { edge, shape, other, ordered, originalPoints, fromEnd, label } = move;
-    const reset = () => {
-      edge.points = originalPoints;
-      edge.label = label;
-      return false;
-    };
-    if (!position) return reset();
-    const first = edgePort(shape, position);
-    for (const axis of ['x', 'y']) first.point[axis] = Math.round(first.point[axis] * 1000) / 1000;
-    if (samePoint(first.point, ordered[0])) return reset();
-    const point = ordered.at(-1);
-    const neighbor = ordered.at(-2);
-    const axis = Math.abs(neighbor.x - point.x) >= Math.abs(neighbor.y - point.y) ? 'x' : 'y';
-    const last = other ? { ...edgePort(other, point), point } : { point, axis, direction: Math.sign(neighbor[axis] - point[axis]) || 1 };
-    const shifted = route(ordered, true, false, first.point.x - ordered[0].x, first.point.y - ordered[0].y);
-    const reusable = leavesPort(shifted[1], first) && leavesPort(shifted.at(-2), last) &&
-      shifted.slice(1).every((next, i) =>
-        clearSegment(shifted[i], next, i ? shape.box : undefined) &&
-        clearSegment(shifted[i], next, i < shifted.length - 2 ? other?.box : undefined));
-    const points = reusable ? shifted : routeBetweenPorts(first, last, shape.box, other?.box);
-    edge.points = fromEnd ? points.reverse() : points;
-    edge.label = labelOnRoute(label, originalPoints, edge.points);
-    return true;
-  }
-
-  function labelOnRoute(label, oldPoints, newPoints) {
-    if (!label || oldPoints === newPoints) return label;
-    const center = { x: label.x + label.width / 2, y: label.y + label.height / 2 };
-    function segments(points) {
-      return points.slice(1).map((end, index) => {
-        const start = points[index], x = end.x - start.x, y = end.y - start.y;
-        return { start, x, y, length: Math.hypot(x, y) };
-      }).filter(segment => segment.length);
-    }
-    const old = segments(oldPoints);
-    const next = segments(newPoints);
-    if (!old.length || !next.length) return label;
-    let best, traveled = 0;
-    for (const segment of old) {
-      const { start, x, y, length } = segment;
-      const t = clamp(((center.x - start.x) * x + (center.y - start.y) * y) / length ** 2, 0, 1);
-      const anchor = { x: start.x + x * t, y: start.y + y * t };
-      const distance = Math.hypot(center.x - anchor.x, center.y - anchor.y);
-      if (!best || distance < best.distance) best = { anchor, distance, along: traveled + t * length };
-      traveled += length;
-    }
-    let remaining = best.along / traveled * next.reduce((sum, segment) => sum + segment.length, 0);
-    for (const { start, x, y, length } of next.slice(0, -1)) {
-      if (remaining <= length) {
-        return { ...label, x: label.x + start.x + x * remaining / length - best.anchor.x,
-          y: label.y + start.y + y * remaining / length - best.anchor.y };
-      }
-      remaining -= length;
-    }
-    const { start, x, y, length } = next.at(-1);
-    return { ...label, x: label.x + start.x + x * remaining / length - best.anchor.x,
-      y: label.y + start.y + y * remaining / length - best.anchor.y };
-  }
-
-  function moveTask(diagram, move, dx, dy) {
-    for (const member of move.memberMoves ?? [move]) {
-      [dx, dy] = constrainNodeOffset(diagram, member, dx, dy);
-    }
-    return offsetMove(move, dx, dy);
-  }
-
-  function constrainNodeOffset(diagram, move, dx, dy) {
-    const { shape, box } = move;
-    const lane = move.container ?? diagram.shapes.get(shape.lane);
-    if (lane) {
-      const hasHeader = ['participant', 'lane'].includes(lane.kind);
-      const horizontal = lane.item.getAttribute('isHorizontal') !== 'false';
-      const left = lane.box.x + (hasHeader && horizontal ? 30 : 0);
-      const top = lane.box.y + (hasHeader && !horizontal ? 30 : 0);
-      const right = lane.box.x + lane.box.width - box.width;
-      const bottom = lane.box.y + lane.box.height - box.height;
-      dx = clamp(Math.round(dx), Math.min(left - box.x, 0), Math.max(right - box.x, 0));
-      dy = clamp(Math.round(dy), Math.min(top - box.y, 0), Math.max(bottom - box.y, 0));
-    } else {
-      dx = Math.round(dx);
-      dy = Math.round(dy);
-    }
-    if (move.attachedTo && (dx || dy)) {
-      const host = move.attachedTo.box;
-      const cx = box.x + box.width / 2, cy = box.y + box.height / 2;
-      const x = clamp(cx + dx, host.x, host.x + host.width);
-      const y = clamp(cy + dy, host.y, host.y + host.height);
-      const points = [[host.x, y], [host.x + host.width, y], [x, host.y], [x, host.y + host.height]];
-      const [nextX, nextY] = points.reduce((best, point) =>
-        Math.hypot(point[0] - cx - dx, point[1] - cy - dy) < Math.hypot(best[0] - cx - dx, best[1] - cy - dy) ? point : best);
-      dx = nextX - cx;
-      dy = nextY - cy;
-    }
-    return [dx, dy];
-  }
-
-  function offsetMove(move, dx, dy) {
-    for (const position of move.positions) {
-      const { shape: item, box: previous, label } = position;
-      item.box = { ...previous, x: previous.x + dx, y: previous.y + dy };
-      if (label) item.label = { ...label, x: label.x + dx, y: label.y + dy };
-      if (position.bands) item.bands = position.bands.map(band =>
-        ({ ...band, box: { ...band.box, x: band.box.x + dx, y: band.box.y + dy } }));
-    }
-    for (const { edge, points, label } of move.edges) {
-      edge.points = dx || dy ? route(points, move.ids.has(edge.source), move.ids.has(edge.target), dx, dy) : points;
-      edge.label = labelOnRoute(label, points, edge.points);
-    }
-    return Boolean(dx || dy);
-  }
-
-  function writeNumbers(element, values) {
-    for (const [key, value] of Object.entries(values)) element.setAttribute(key, String(Math.round(value * 1000) / 1000));
-  }
-
-  function commitMove(diagram, move) {
+  /**
+   * プレビューで更新した図形・参加者バンド・ラベル・接続線の座標を BPMN DI に確定する。
+   * @public 公開（BpmnDiagram から利用）
+   */
+function commitMove(diagram, move) {
     for (const { shape } of move.positions) {
       writeNumbers(children(shape.item, DC, 'Bounds')[0], shape.box);
       for (const band of shape.bands ?? []) writeNumbers(children(band.item, DC, 'Bounds')[0], band.box);
@@ -449,7 +76,11 @@
     for (const { edge } of move.edges) commitEdgeLayout(diagram, edge);
   }
 
-  function commitEdgeLayout(diagram, edge) {
+  /**
+   * 接続線の経由点とラベル座標を BPMN DI に書き戻す。
+   * @public 公開（BpmnDiagram から利用）
+   */
+function commitEdgeLayout(diagram, edge) {
     const item = edge.item;
     const label = children(item, DIAGRAM, 'BPMNLabel')[0];
     const waypoints = children(item, DI, 'waypoint');
@@ -463,7 +94,11 @@
     if (edge.label) writeNumbers(children(label, DC, 'Bounds')[0], edge.label);
   }
 
-  function diagramBounds(diagram) {
+  /**
+   * 図形、ラベル、経由点を囲む範囲を、表示用の余白込みで返す。
+   * @public 公開（BpmnDiagram から利用）
+   */
+function diagramBounds(diagram) {
     const boxes = [...diagram.shapes.values()].flatMap(shape => [shape.box, shape.label]);
     for (const edge of diagram.edges) {
       boxes.push(edge.label, ...edge.points.map(point => ({ ...point, width: 0, height: 0 })));
@@ -477,7 +112,11 @@
     return [left, top, right - left, bottom - top];
   }
 
-  function createEmptyDiagram(kind = 'collaboration') {
+  /**
+   * 配置情報を備えた空のコラボレーション図またはコレオグラフィ図を作る。
+   * @public 公開（BpmnDiagram から利用）
+   */
+function createEmptyDiagram(kind = 'collaboration') {
     const root = kind === 'choreography' ? 'choreography' : 'collaboration';
     return parseDiagram(`<bpmn:definitions xmlns:bpmn="${BPMN}"
       xmlns:bpmndi="${DIAGRAM}" id="Definitions_1" targetNamespace="urn:bpmn-editor">
@@ -488,25 +127,11 @@
     </bpmn:definitions>`, { allowEmpty: true });
   }
 
-  function diagramElements(document) {
-    const ids = new Set([...document.getElementsByTagName('*')].map(element => element.getAttribute('id')));
-    const create = (namespace, tag, attributes) => {
-      const prefix = { [BPMN]: 'bpmn', [DIAGRAM]: 'bpmndi', [DC]: 'dc', [DI]: 'di' }[namespace];
-      const element = document.createElementNS(namespace, `${prefix}:${tag}`);
-      for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
-      return element;
-    };
-    const uniqueId = prefix => {
-      let number = 1;
-      while (ids.has(`${prefix}_${number}`)) number++;
-      const id = `${prefix}_${number}`;
-      ids.add(id);
-      return id;
-    };
-    return { create, uniqueId };
-  }
-
-  function appendPool(diagram, selectedId) {
+  /**
+   * プールとプロセスを作成する。既存のプロセス図はプールを持つコラボレーション図へ変換する。
+   * @public 公開（BpmnDiagram から利用）
+   */
+function appendPool(diagram, selectedId) {
     const { document, plane } = diagram;
     const definitions = document.documentElement;
     const { create, uniqueId } = diagramElements(document);
@@ -518,7 +143,11 @@
 
     const [left, top, width, height] = diagramBounds(diagram);
     const firstDiagram = children(definitions, DIAGRAM, 'BPMNDiagram')[0];
-    function participant(name, processId, box, beforeShape) {
+    /**
+     * プロセスを指す参加者と、表示用のプール図形を指定位置に挿入する。
+     * @private 非公開（内部処理専用）
+     */
+function participant(name, processId, box, beforeShape) {
       const element = create(BPMN, 'participant', { id: uniqueId('Participant'), name, processRef: processId });
       const participants = children(collaboration, BPMN, 'participant');
       const reference = participants.length
@@ -567,7 +196,11 @@
     return name;
   }
 
-  function laneTargets(diagram) {
+  /**
+   * レーンを追加できるプールと、そのプールが参照するプロセスを返す。
+   * @public 公開（BpmnDiagram から利用）
+   */
+function laneTargets(diagram) {
     const definitions = diagram.document.documentElement;
     const processes = children(definitions, BPMN, 'process');
     const collaboration = children(definitions, BPMN, 'collaboration')
@@ -580,14 +213,22 @@
     });
   }
 
-  function poolForShape(diagram, shape) {
+  /**
+   * プール自身、またはレーンが所属するプールを取得する。
+   * @public 公開（BpmnDiagram から利用）
+   */
+function poolForShape(diagram, shape) {
     if (shape?.kind === 'participant') return shape;
     if (shape?.kind !== 'lane') return undefined;
     return laneTargets(diagram).find(({ process }) =>
       [...process.getElementsByTagNameNS(BPMN, 'lane')].some(lane => lane.id === shape.id))?.pool;
   }
 
-  function resizeContainer(diagram, id, dx, dy) {
+  /**
+   * プール・レーン・グループのサイズを調整し、影響を受ける配置も更新する。
+   * @public 公開（BpmnDiagram から利用）
+   */
+function resizeContainer(diagram, id, dx, dy) {
     const selected = diagram.shapes.get(id);
     if (!selected || !['participant', 'lane', 'group'].includes(selected.kind)) {
       throw new Error('サイズを変更するプール、レーン、またはグループを選んでください。');
@@ -612,9 +253,21 @@
     const stackExtent = horizontal ? 'height' : 'width';
     const crossAxis = horizontal ? 'x' : 'y';
     const crossExtent = horizontal ? 'width' : 'height';
+    /**
+     * 指定軸に沿った図形の終端座標を返す。
+     * @private 非公開（内部処理専用）
+     */
     const end = (box, axis, extent) => box[axis] + box[extent];
+    /**
+     * 図形の終端が親枠の終端に達しているか判定する。
+     * @private 非公開（内部処理専用）
+     */
     const trailing = (shape, parent, axis, extent) =>
       Math.abs(end(shape.box, axis, extent) - end(parent.box, axis, extent)) < 0.01;
+    /**
+     * XML 上で親要素が子要素を内包するか判定する。
+     * @private 非公開（内部処理専用）
+     */
     const contains = (parent, child) => parent.element.contains(child.element);
 
     const trailingLanes = lanes.filter(lane => trailing(lane, selected, stackAxis, stackExtent) &&
@@ -622,7 +275,11 @@
     const segment = selected.kind === 'lane' ? selected
       : trailingLanes.find(lane => !trailingLanes.some(other => other !== lane && contains(other, lane))) ?? selected;
 
-    function minimumDelta(region, axis, extent, resizing, fixed = []) {
+    /**
+     * 内包要素や固定対象の位置を考慮し、コンテナーを縮められる限界を求める。
+     * @private 非公開（内部処理専用）
+     */
+function minimumDelta(region, axis, extent, resizing, fixed = []) {
       const { box } = region;
       const boundary = end(box, axis, extent);
       let required = boundary - box[extent] + 60;
@@ -669,7 +326,15 @@
     return Boolean(cross || stack);
   }
 
-  function moveDiagramAfter(diagram, coordinate, boundary, distance, pool, preserveLabelOffset = false) {
+  /**
+   * 指定した境界以降にある図形と接続線の座標をずらす。
+   * @private 非公開（内部処理専用）
+   */
+function moveDiagramAfter(diagram, coordinate, boundary, distance, pool, preserveLabelOffset = false) {
+    /**
+     * 境界以降にある配置情報をずらす。
+     * @private 非公開（内部処理専用）
+     */
     const move = (element, force = false) => {
       if (element && (force || Number(element.getAttribute(coordinate)) >= boundary)) {
         element.setAttribute(coordinate, Number(element.getAttribute(coordinate)) + distance);
@@ -703,7 +368,11 @@
     }
   }
 
-  function appendLane(diagram, containerId) {
+  /**
+   * プール直下またはレーンの内側にレーンを追加する。
+   * @public 公開（BpmnDiagram から利用）
+   */
+function appendLane(diagram, containerId) {
     const parent = diagram.shapes.get(containerId);
     const owner = poolForShape(diagram, parent);
     const target = laneTargets(diagram).find(({ pool }) => pool === owner);
@@ -780,7 +449,11 @@
     return name;
   }
 
-  function makeRoomForChildLane(diagram, parent, refs, box, axis, extent) {
+  /**
+   * 子レーンを追加する領域を確保し、既存要素の位置を調整する。
+   * @private 非公開（内部処理専用）
+   */
+function makeRoomForChildLane(diagram, parent, refs, box, axis, extent) {
     const ids = new Set(refs.map(ref => ref.textContent.trim()));
     for (const id of [...ids]) {
       const shape = diagram.shapes.get(id);
@@ -808,30 +481,51 @@
     commitMove(diagram, move);
   }
 
-  function canRename(shape) {
+  /**
+   * 図形の編集ダイアログで名前を扱えるか判定する。
+   * @public 公開（BpmnDiagram から利用）
+   */
+function canRename(shape) {
     return Boolean(shape && (['participant', 'lane'].includes(shape.kind) || shape.kind.endsWith('Event') || canMoveNode(shape)));
   }
 
-  function nodeLabelBounds(shape) {
+  /**
+   * 図形ラベルの保存済み座標を返し、座標がないときは図形の下を既定位置にする。
+   * @public 公開（BpmnDiagram から利用）
+   */
+function nodeLabelBounds(shape) {
     const { x, y, width, height } = shape.box;
     return shape.label ?? { x, y: y + height + 4, width, height: 16 };
   }
 
-  function edgeLabelBounds(edge) {
+  /**
+   * 接続線ラベルの保存済み座標を返し、座標がないときは経路の中央付近を使う。
+   * @public 公開（BpmnDiagram から利用）
+   */
+function edgeLabelBounds(edge) {
     const middle = edge.points[Math.floor(edge.points.length / 2)];
     return edge.label ?? { x: middle.x, y: middle.y - 20, width: 0, height: 14 };
   }
 
-  function canMoveNode(shape) {
+  /**
+   * 図形の本体をドラッグで移動できるか判定する。
+   * @public 公開（BpmnDiagram から利用）
+   */
+function canMoveNode(shape) {
     return Boolean(shape && (isTask(shape) || isData(shape.kind) || isArtifact(shape.kind) || isConversation(shape.kind) ||
       subprocessKinds.has(shape.kind) || Object.hasOwn(choreographyTypes, shape.kind) ||
       shape.kind === 'callActivity' || shape.kind.endsWith('Gateway') || shape.kind === 'boundaryEvent' ||
       /^(startEvent|intermediateCatchEvent|intermediateThrowEvent|endEvent)$/.test(shape.kind)));
   }
 
-  function startNodeMove(diagram, id, selectedIds = []) {
+  /**
+   * 選択された図形と一緒に動く子要素・接続線を集め、ドラッグ開始時の状態を記録する。
+   * @public 公開（BpmnDiagram から利用）
+   */
+function startNodeMove(diagram, id, selectedIds = []) {
     if (selectedIds.length > 1) {
       const moves = selectedIds.map(selectedId => startNodeMove(diagram, selectedId));
+      // 親要素の移動に含まれる子要素は、選択されていても個別の移動として扱わない。
       const roots = moves.filter(candidate => !moves.some(other =>
         other !== candidate && other.ids.has(candidate.shape.id)));
       const shapes = new Set(roots.flatMap(move => move.positions.map(({ shape }) => shape)));
@@ -872,7 +566,11 @@
     return move;
   }
 
-  function moveNodeLabel(diagram, id, dx, dy) {
+  /**
+   * 図形本体を動かさず、対象図形のラベルの座標を更新する。
+   * @public 公開（BpmnDiagram から利用）
+   */
+function moveNodeLabel(diagram, id, dx, dy) {
     const shape = diagram.shapes.get(id);
     if (!shape?.name || (!/(Event|Gateway)$/.test(shape.kind) && !isData(shape.kind) && shape.kind !== 'group')) {
       throw new Error('移動するラベルが見つかりません。');
@@ -881,14 +579,22 @@
     return shape.name;
   }
 
-  function moveEdgeLabel(diagram, id, dx, dy) {
+  /**
+   * 接続線の経路を保ったまま、ラベルの座標を更新する。
+   * @public 公開（BpmnDiagram から利用）
+   */
+function moveEdgeLabel(diagram, id, dx, dy) {
     const edge = diagram.edges.find(candidate => candidate.id === id);
     if (!edge?.name) throw new Error('移動する接続線のラベルが見つかりません。');
     writeLabelOffset(diagram, edge.item, edgeLabelBounds(edge), dx, dy);
     return edge.name;
   }
 
-  function renameEdgeLabel(diagram, id, name) {
+  /**
+   * 接続線の種類に応じて、名前属性または拡張要素にラベルを保存する。
+   * @public 公開（BpmnDiagram から利用）
+   */
+function renameEdgeLabel(diagram, id, name) {
     const edge = diagram.edges.find(candidate => candidate.id === id);
     if (!edge) throw new Error('ラベルを変更する接続線を選んでください。');
     const element = edge.element;
@@ -917,7 +623,11 @@
     return name;
   }
 
-  function writeLabelOffset(diagram, item, box, dx, dy) {
+  /**
+   * ラベルを指定量だけずらし、必要に応じて BPMN DI のラベル要素を作成する。
+   * @private 非公開（内部処理専用）
+   */
+function writeLabelOffset(diagram, item, box, dx, dy) {
     const { create } = diagramElements(diagram.document);
     let label = children(item, DIAGRAM, 'BPMNLabel')[0];
     if (!label) {
@@ -932,7 +642,11 @@
     writeNumbers(bounds, { ...box, x: box.x + dx, y: box.y + dy });
   }
 
-  function renameShape(diagram, id, name, minimumExtent = 0) {
+  /**
+   * 図形の種類に応じた XML 要素や属性に名前を書き込み、必要に応じてレーンを広げる。
+   * @public 公開（BpmnDiagram から利用）
+   */
+function renameShape(diagram, id, name, minimumExtent = 0) {
     const shape = diagram.shapes.get(id);
     if (!canRename(shape)) {
       throw new Error('名前を変更する要素を選んでください。');
@@ -964,14 +678,22 @@
     return name;
   }
 
-  function growLane(diagram, lane, element, minimumExtent) {
+  /**
+   * 指定された最小サイズを満たすために必要なレーンの拡張量を求める。
+   * @private 非公開（内部処理専用）
+   */
+function growLane(diagram, lane, element, minimumExtent) {
     const horizontal = lane.item.getAttribute('isHorizontal') !== 'false';
     const extent = horizontal ? 'height' : 'width';
     const growth = Math.ceil(minimumExtent - lane.box[extent]);
     if (growth > 0) extendLaneStack(diagram, lane, element, growth);
   }
 
-  function extendLaneStack(diagram, lane, element, growth) {
+  /**
+   * レーンの拡張を親の枠へ反映し、後続のレーンや要素の配置を調整する。
+   * @private 非公開（内部処理専用）
+   */
+function extendLaneStack(diagram, lane, element, growth) {
     const horizontal = lane.item.getAttribute('isHorizontal') !== 'false';
     const extent = horizontal ? 'height' : 'width';
     const axis = horizontal ? 'y' : 'x';
@@ -992,7 +714,11 @@
     }
   }
 
-  function nodePosition(diagram, container, footprintWidth, footprintHeight) {
+  /**
+   * コンテナー内で既存図形と重ならない要素の配置位置を探す。
+   * @private 非公開（内部処理専用）
+   */
+function nodePosition(diagram, container, footprintWidth, footprintHeight) {
     const { x, y, width, height } = container.box;
     const hasHeader = ['lane', 'participant'].includes(container.kind);
     const horizontal = container.item.getAttribute('isHorizontal') !== 'false';
@@ -1010,12 +736,20 @@
     throw new Error('選択したプールやレーンに要素を置ける空きがありません。');
   }
 
-  function diagramRoot(diagram) {
+  /**
+   * BPMNPlane の参照先にあたる BPMN のルート要素を取得する。
+   * @public 公開（BpmnDiagram から利用）
+   */
+function diagramRoot(diagram) {
     const id = diagram.plane.getAttribute('bpmnElement');
     return [...diagram.document.documentElement.children].find(element => element.namespaceURI === BPMN && element.id === id);
   }
 
-  function nodeContext(diagram, selectedId, boundary = false) {
+  /**
+   * 選択先から BPMN 上の所属先と、図上で配置範囲を決める図形を特定する。
+   * @private 非公開（内部処理専用）
+   */
+function nodeContext(diagram, selectedId, boundary = false) {
     const root = diagramRoot(diagram);
     const selected = diagram.shapes.get(selectedId);
     const element = selected?.element;
@@ -1049,7 +783,11 @@
     };
   }
 
-  function nodeOptions(diagram, id, kind) {
+  /**
+   * 現在の図と選択位置で追加できるかを判定し、種別ごとの設定候補を返す。
+   * @public 公開（BpmnDiagram から利用）
+   */
+function nodeOptions(diagram, id, kind) {
     const root = diagramRoot(diagram);
     const collaboration = root?.localName === 'collaboration';
     if (Object.hasOwn(connectionTypes, kind)) {
@@ -1077,7 +815,11 @@
     return eventOptions(kind, context.kind, choreography, context.host?.kind);
   }
 
-  function eventOptions(kind, contextKind, choreography, hostKind) {
+  /**
+   * イベントの配置先、取り付け先、図の種類に応じてトリガー候補を絞り込む。
+   * @private 非公開（内部処理専用）
+   */
+function eventOptions(kind, contextKind, choreography, hostKind) {
     let triggers = eventTriggers(kind, contextKind);
     if (hostKind !== 'transaction' && kind === 'boundaryEvent') {
       triggers = triggers.filter(trigger => trigger !== 'cancel');
@@ -1096,7 +838,11 @@
       kind === 'boundaryEvent' || (kind === 'startEvent' && contextKind === 'eventSubProcess') ? [...interruptible] : [] } : null;
   }
 
-  function flowTypeOptions(diagram, id) {
+  /**
+   * 既存要素の種類や接続状態から、変更可能な種類と現在の設定を返す。
+   * @public 公開（BpmnDiagram から利用）
+   */
+function flowTypeOptions(diagram, id) {
     const shape = diagram.shapes.get(id);
     if (!shape) return null;
     const { element, kind } = shape;
@@ -1132,7 +878,11 @@
     return null;
   }
 
-  function changeFlowType(diagram, id, kind, trigger, nonInterrupting) {
+  /**
+   * 編集可能な要素の種類やトリガーを変更し、対応する BPMN XML を更新する。
+   * @public 公開（BpmnDiagram から利用）
+   */
+function changeFlowType(diagram, id, kind, trigger, nonInterrupting) {
     const options = flowTypeOptions(diagram, id);
     const shape = diagram.shapes.get(id);
     if (!options) return;
@@ -1178,7 +928,11 @@
     original.replaceWith(replacement);
   }
 
-  function addEventDefinitions(node, kind, trigger, nonInterrupting, create, uniqueId, definitions, firstDiagram, choreography) {
+  /**
+   * 選択したトリガーに対応するイベント定義と、必要な参照先や既定値を生成する。
+   * @private 非公開（内部処理専用）
+   */
+function addEventDefinitions(node, kind, trigger, nonInterrupting, create, uniqueId, definitions, firstDiagram, choreography) {
     if (trigger === 'parallelMultiple') node.setAttribute('parallelMultiple', 'true');
     if (nonInterrupting) node.setAttribute(kind === 'boundaryEvent' ? 'cancelActivity' : 'isInterrupting', 'false');
     const variants = ['multiple', 'parallelMultiple'].includes(trigger)
@@ -1201,7 +955,11 @@
     }
   }
 
-  function ioItem(owner, kind, name, create, uniqueId) {
+  /**
+   * 所有要素の入出力仕様とセットを整え、データ入力または出力を追加する。
+   * @private 非公開（内部処理専用）
+   */
+function ioItem(owner, kind, name, create, uniqueId) {
     let io = children(owner, BPMN, 'ioSpecification')[0];
     if (!io) {
       io = create(BPMN, 'ioSpecification', {});
@@ -1229,7 +987,11 @@
     return item;
   }
 
-  function dropPosition(point, width, height, container) {
+  /**
+   * ドロップ位置を図形の中心として扱い、プールやレーンの見出しを避けて配置範囲を補正する。
+   * @private 非公開（内部処理専用）
+   */
+function dropPosition(point, width, height, container) {
     const x = Math.round(point.x - width / 2);
     const y = Math.round(point.y - height / 2);
     if (!container) return { x, y };
@@ -1242,7 +1004,11 @@
     };
   }
 
-  function appendSupporting(diagram, selectedId, kind, point) {
+  /**
+   * データ入出力、会話、注釈などの補助要素と配置情報を作成する。
+   * @private 非公開（内部処理専用）
+   */
+function appendSupporting(diagram, selectedId, kind, point) {
     const root = diagramRoot(diagram);
     const context = nodeContext(diagram, selectedId);
     const definitions = diagram.document.documentElement;
@@ -1333,7 +1099,11 @@
     return name;
   }
 
-  function insertArtifact(owner, artifact) {
+  /**
+   * アーティファクトを所有要素内の適切な位置に挿入する。
+   * @private 非公開（内部処理専用）
+   */
+function insertArtifact(owner, artifact) {
     const after = ['resourceRole', 'performer', 'humanPerformer', 'potentialOwner', 'correlationSubscription', 'supports',
       'conversation', 'subConversation', 'callConversation', 'conversationAssociation', 'participantAssociation',
       'messageFlowAssociation', 'correlationKey', 'conversationLink'];
@@ -1341,7 +1111,11 @@
     owner.insertBefore(artifact, following ?? null);
   }
 
-  function appendNode(diagram, selectedId, kind, { trigger = 'none', nonInterrupting = false, loop = '', compensation = false, point } = {}) {
+  /**
+   * 指定された種類・設定・位置で BPMN 要素と表示用の図形を作成する。
+   * @public 公開（BpmnDiagram から利用）
+   */
+function appendNode(diagram, selectedId, kind, { trigger = 'none', nonInterrupting = false, loop = '', compensation = false, point } = {}) {
     const options = nodeOptions(diagram, selectedId, kind);
     if (!options) throw new Error('この要素を追加できるプール、レーン、またはアクティビティを選んでください。');
     if (Object.hasOwn(supportingTypes, kind) && kind !== 'message') return appendSupporting(diagram, selectedId, kind, point);
@@ -1459,7 +1233,11 @@
     return name;
   }
 
-  function appendChoreographyBands(diagram, root, node, shape, box, create, uniqueId) {
+  /**
+   * コレオグラフィ活動に参加者とバンドを割り当て、必要なメッセージフローを作る。
+   * @private 非公開（内部処理専用）
+   */
+function appendChoreographyBands(diagram, root, node, shape, box, create, uniqueId) {
     const participants = children(root, BPMN, 'participant');
     while (participants.length < 2) {
       const participant = create(BPMN, 'participant', { id: uniqueId('Participant'), name: `参加者 ${participants.length + 1}` });
@@ -1470,11 +1248,19 @@
     }
     const [sender, receiver] = participants;
     node.setAttribute('initiatingParticipantRef', sender.id);
+    /**
+     * 指定 ID を内容に持つ参照要素を追加する。
+     * @private 非公開（内部処理専用）
+     */
     const reference = (parent, tag, id) => {
       const ref = create(BPMN, tag, {});
       ref.textContent = id;
       parent.append(ref);
     };
+    /**
+     * 参加者バンドの種別と配置を BPMN DI に書き込む。
+     * @private 非公開（内部処理専用）
+     */
     const drawBand = (participant, offset, bandKind) => {
       reference(node, 'participantRef', participant.id);
       const band = create(DIAGRAM, 'BPMNShape', { id: uniqueId('Shape_Band'), bpmnElement: participant.id,
@@ -1495,14 +1281,22 @@
     }
   }
 
-  function processOwner(element) {
+  /**
+   * 祖先をたどり、フローの所属範囲になるプロセス、サブプロセス、コレオグラフィを探す。
+   * @private 非公開（内部処理専用）
+   */
+function processOwner(element) {
     for (let node = element; node; node = node.parentElement) {
       if (node.namespaceURI === BPMN && (node.localName === 'process' || subprocessKinds.has(node.localName) ||
         node.localName === 'choreography' || node.localName === 'subChoreography')) return node;
     }
   }
 
-  function appendConnection(diagram, sourceId, targetId, kind) {
+  /**
+   * 始点と終点の組み合わせを検証し、接続の定義と経路を BPMN XML に追加する。
+   * @public 公開（BpmnDiagram から利用）
+   */
+function appendConnection(diagram, sourceId, targetId, kind) {
     const source = diagram.shapes.get(sourceId), target = diagram.shapes.get(targetId);
     if (!source || !target || source === target) throw new Error('異なる始点と終点を選んでください。');
     if (!Object.hasOwn(connectionTypes, kind)) throw new Error('接続線の種類が無効です。');
@@ -1515,18 +1309,34 @@
     const association = ['association', 'directedAssociation', 'bidirectionalAssociation', 'compensationAssociation'].includes(kind);
     const tag = sequence ? 'sequenceFlow' : association ? 'association' : kind;
     const edge = create(BPMN, tag, { id: uniqueId(tag) });
+    /**
+     * 接続先 ID を参照する子要素を追加する。
+     * @private 非公開（内部処理専用）
+     */
     const addRef = (parent, type, id) => {
       const ref = create(BPMN, type, {});
       ref.textContent = id;
       parent.append(ref);
     };
+    /**
+     * 接続条件の判定に使うアクティビティの範囲を定める。
+     * @private 非公開（内部処理専用）
+     */
     const activity = shape => isTask(shape) || subprocessKinds.has(shape.kind) || shape.kind === 'callActivity';
+    /**
+     * 始点と終点の ID を接続要素の属性に設定する。
+     * @private 非公開（内部処理専用）
+     */
     const setEnds = () => {
       edge.setAttribute('sourceRef', sourceId);
       edge.setAttribute('targetRef', targetId);
     };
 
     if (sequence) {
+      /**
+       * シーケンスフローの端点にできる要素か判定する。
+       * @private 非公開（内部処理専用）
+       */
       const flowNode = shape => activity(shape) || shape.kind.endsWith('Gateway') || shape.kind.endsWith('Event') ||
         Object.hasOwn(choreographyTypes, shape.kind);
       if (!sourceScope || sourceScope !== targetScope || !flowNode(source) || !flowNode(target) ||
@@ -1560,14 +1370,26 @@
         'performer', 'humanPerformer', 'potentialOwner', 'correlationSubscription', 'supports'].includes(child.localName));
       sourceScope.insertBefore(edge, following ?? null);
     } else if (kind === 'messageFlow') {
+      /**
+       * 図形が属する最上位のプロセスの ID を探す。
+       * @private 非公開（内部処理専用）
+       */
       const topProcess = shape => {
         for (let node = shape.element; node; node = node.parentElement) {
           if (node.localName === 'process') return node.id;
         }
         return '';
       };
+      /**
+       * 図形に対応するコラボレーションの参加者 ID を求める。
+       * @private 非公開（内部処理専用）
+       */
       const participant = shape => shape.kind === 'participant' ? shape.id
         : children(root, BPMN, 'participant').find(node => node.getAttribute('processRef') === topProcess(shape))?.id;
+      /**
+       * メッセージフローの向きに対して図形が端点になれるか判定する。
+       * @private 非公開（内部処理専用）
+       */
       const supported = (shape, outgoing) => shape.kind === 'participant' || activity(shape) ||
         shape.kind.endsWith('Event') && shape.trigger === 'message' &&
         (outgoing ? ['intermediateThrowEvent', 'endEvent'].includes(shape.kind)
@@ -1646,7 +1468,11 @@
     return name;
   }
 
-  function appendMessage(diagram, edgeId) {
+  /**
+   * メッセージフローへメッセージ定義を割り当て、図に表示するよう設定する。
+   * @public 公開（BpmnDiagram から利用）
+   */
+function appendMessage(diagram, edgeId) {
     const edge = diagram.edges.find(candidate => candidate.id === edgeId && candidate.kind === 'messageFlow');
     if (!edge) throw new Error('メッセージを追加するメッセージフローを選んでください。');
     const { create, uniqueId } = diagramElements(diagram.document);
@@ -1660,13 +1486,21 @@
     return 'メッセージ';
   }
 
-  function deleteShape(diagram, id) {
+  /**
+   * 図形または接続線を削除し、関連する XML 参照と配置情報を取り除く。
+   * @public 公開（BpmnDiagram から利用）
+   */
+function deleteShape(diagram, id) {
     const shape = diagram.shapes.get(id) ?? diagram.edges.find(edge => edge.id === id);
     if (!shape || (!canRename(shape) && !shape.points)) throw new Error('削除する要素を選んでください。');
     const elements = [...diagram.document.getElementsByTagNameNS(BPMN, '*')];
     const element = elements.find(node => node.id === id);
     const removed = new Set();
-    function markSubtree(root) {
+    /**
+     * 削除対象の BPMN 要素とその配下の BPMN 要素を登録する。
+     * @private 非公開（内部処理専用）
+     */
+function markSubtree(root) {
       removed.add(root);
       for (const node of root.getElementsByTagNameNS(BPMN, '*')) removed.add(node);
     }
@@ -1698,10 +1532,15 @@
     }
 
     const removedIds = new Set();
+    /**
+     * 削除対象として登録済みの要素から ID を集める。
+     * @private 非公開（内部処理専用）
+     */
     const collectIds = () => {
       for (const node of removed) if (node.id) removedIds.add(node.id);
     };
     collectIds();
+    // 削除対象を参照する要素を順にたどり、取り残される接続線や境界イベントを除く。
     let previousSize;
     do {
       previousSize = removed.size;

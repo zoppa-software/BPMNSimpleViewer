@@ -1,8 +1,13 @@
+// BPMN 図とパレット用アイコンを SVG として描画する。
 (() => {
   'use strict';
 
   const { SVG, catalog, edgeLabelBounds, nodeLabelBounds, isDataObject, isTask } = globalThis.BpmnDiagram;
 
+  /**
+   * SVG 要素を生成し、属性と内容を設定して親に追加する。
+   * @private 非公開（内部処理専用）
+   */
   function add(parent, tag, attributes = {}, text = '') {
     const element = document.createElementNS(SVG, tag);
     for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
@@ -11,6 +16,10 @@
     return element;
   }
 
+  /**
+   * 指定した枠の中央にラベルを配置する。
+   * @private 非公開（内部処理専用）
+   */
   function label(parent, name, box, attributes) {
     if (!name || !box) return;
     add(parent, 'text', {
@@ -19,12 +28,20 @@
     }, name);
   }
 
+  /**
+   * 要素が図形より先に描画する背景の枠かどうか判定する。
+   * @private 非公開（内部処理専用）
+   */
   function container(shape) {
     return ['participant', 'lane', 'group'].includes(shape.kind) ||
       (['subProcess', 'transaction', 'adHocSubProcess', 'subChoreography'].includes(shape.kind) &&
         shape.item.getAttribute('isExpanded') !== 'false');
   }
 
+  /**
+   * イベント種別と捕捉・スローに応じた内部記号を描く。
+   * @private 非公開（内部処理専用）
+   */
   function drawEventMarker(group, shape, cx, cy, stroke) {
     const trigger = shape.trigger;
     if (!trigger) return;
@@ -53,6 +70,10 @@
     }
   }
 
+  /**
+   * ゲートウェイの種類と並列設定に応じた内部記号を描く。
+   * @private 非公開（内部処理専用）
+   */
   function drawGatewayMarker(group, kind, cx, cy, stroke, parallel = false) {
     const line = { stroke, 'stroke-width': 2, fill: 'none', 'stroke-linecap': 'round' };
     if (kind === 'exclusiveGateway') {
@@ -85,11 +106,19 @@
     MultiInstanceParallel: 'M -4 -6 V 6 M 0 -6 V 6 M 4 -6 V 6',
   };
 
+  /**
+   * 原点を基準とするマーカーパスを指定位置に配置する。
+   * @private 非公開（内部処理専用）
+   */
   function drawMarkerPath(parent, d, x, y, stroke, fill = 'none') {
     add(parent, 'path', { d, transform: `translate(${x} ${y})`, stroke, fill,
       'stroke-width': 1.3, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' });
   }
 
+  /**
+   * 図形の種類に応じて輪郭、内部記号、ラベルを描く。
+   * @private 非公開（内部処理専用）
+   */
   function drawShape(svg, shape, interactive, selected) {
     const { box, kind, name } = shape;
     const { x, y, width, height } = box;
@@ -206,6 +235,10 @@
     }
   }
 
+  /**
+   * 背景の枠、接続線、図形、接続線ラベルの順に SVG を組み立てる。
+   * @public 公開（BpmnRender から利用）
+   */
   function renderDiagram(diagram, view, { interactive = false, selected } = {}) {
     const svg = document.createElementNS(SVG, 'svg');
     svg.setAttribute('viewBox', view.join(' '));
@@ -265,6 +298,10 @@
     return svg;
   }
 
+  /**
+   * パレット用アイコンの表示領域と既定の属性を設定する。
+   * @private 非公開（内部処理専用）
+   */
   function flowIconSvg() {
     const svg = document.createElementNS(SVG, 'svg');
     for (const [name, value] of Object.entries({
@@ -273,6 +310,10 @@
     return svg;
   }
 
+  /**
+   * BPMN の要素種別やイベントトリガーを表すアイコンを返す。
+   * @public 公開（BpmnRender から利用）
+   */
   function renderFlowIcon(kind, trigger) {
     const svg = flowIconSvg();
     if (Object.hasOwn(catalog.connectionTypes, kind)) {
@@ -360,6 +401,10 @@
     return svg;
   }
 
+  /**
+   * ループまたはマルチインスタンスの選択用アイコンを返す。
+   * @public 公開（BpmnRender から利用）
+   */
   function renderLoopIcon(loop) {
     const svg = flowIconSvg();
     const stroke = '#385775';
@@ -368,6 +413,10 @@
     return svg;
   }
 
+  /**
+   * 接続線の中央付近の線分からメッセージ記号の位置と角度を求める。
+   * @public 公開（BpmnRender から利用）
+   */
   function edgeMessageTransform(edge) {
     const index = Math.floor((edge.points.length - 1) / 2);
     const a = edge.points[index], b = edge.points[index + 1];

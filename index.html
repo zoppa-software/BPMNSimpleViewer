@@ -5,10 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>BPMN ビューア</title>
   <link rel="stylesheet" href="./src/editor.css">
+
+  <!-- カタログとモデル、描画、ViewModel を先に読み込み、viewer.js で画面を初期化する。 -->
   <script defer src="./src/catalog.js"></script>
+  <script defer src="./src/diagram-xml.js"></script>
+  <script defer src="./src/diagram-geometry.js"></script>
   <script defer src="./src/diagram.js"></script>
   <script defer src="./src/render.js"></script>
   <script defer src="./src/view-model.js"></script>
+  <script defer src="./src/viewer-svg.js"></script>
+  <script defer src="./src/viewer-export.js"></script>
   <script defer src="./src/viewer.js"></script>
 </head>
 <body class="viewer-page">
@@ -20,6 +26,7 @@
       </div>
       <span id="filename"></span>
     </div>
+    <!-- BPMN の読み込み・保存、SVG 書き出し、操作ヘルプへのリンクをまとめる。 -->
     <div class="actions">
       <button id="open" class="primary" type="button">BPMN ファイルを開く</button>
       <input id="file" type="file" accept=".bpmn,.xml,application/xml,text/xml" hidden>
@@ -29,7 +36,10 @@
     </div>
   </header>
   <main class="viewer">
+    <!-- viewer.js がここに BPMN 図の SVG を挿入し、図形の選択やドラッグ操作を受け付ける。 -->
     <div id="board" aria-label="BPMN 図" tabindex="-1"></div>
+
+    <!-- プール・レーンの追加、フローオブジェクトの配置、新規コレオグラフィ図の作成に使う。 -->
     <aside class="diagram-actions" aria-label="図の追加操作">
       <section class="swimlane-tools" aria-labelledby="swimlane-title">
         <h2 id="swimlane-title">スイムレーン</h2>
@@ -46,11 +56,14 @@
       </section>
       <div class="flow-picker">
         <h2 id="flow-palette-title">フローオブジェクト</h2>
+        <!-- viewer.js が配置用のアイコンを種類別に生成する。ダブルクリックで設定し、ボードへドラッグして配置する。 -->
         <div id="flow-palette" class="flow-palette" role="group" aria-labelledby="flow-palette-title"></div>
       </div>
       <a href="./index.html?diagram=choreography" target="_blank" rel="noopener">新規コレオグラフィ図</a>
     </aside>
   </main>
+
+  <!-- 要素の追加設定と既存要素の編集で共用する。操作と要素の種類に応じて入力欄を切り替える。 -->
   <dialog id="rename-dialog" class="editor-dialog" aria-labelledby="rename-title">
     <form id="rename-form">
       <h2 id="rename-title">名前を変更</h2>
@@ -78,6 +91,7 @@
       </div>
     </form>
   </dialog>
+  <!-- BPMN 保存と SVG 書き出しで共用するファイル名入力ダイアログ。 -->
   <dialog id="download-dialog" class="editor-dialog" aria-labelledby="download-title">
     <form id="download-form">
       <h2 id="download-title">ファイルを保存</h2>
@@ -89,6 +103,7 @@
       </div>
     </form>
   </dialog>
+  <!-- 操作結果やエラーを知らせるステータス欄と、図の倍率を調整するズーム操作。 -->
   <footer class="viewer-status">
     <p id="status" role="status">プールを追加するか、BPMNファイルを開いてください。</p>
     <div class="viewer-zoom" role="group" aria-label="ズーム">
